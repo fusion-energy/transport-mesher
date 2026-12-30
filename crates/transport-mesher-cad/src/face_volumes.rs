@@ -21,6 +21,10 @@ const ARC_SAMPLES: usize = 16;
 /// at: the point comes back from the face's surface at its parameters, not from the curve.
 const EDGE_MATCH_REL_TOL: f64 = 1e-5;
 
+/// How many times the vertices of facets that overlap step back. Each pass clears nearly all of
+/// what it finds.
+const STEPS_BACK: usize = 6;
+
 /// What keeping each curved face's volume did: [`FaceVolumeStats`], the edges whose samples could
 /// not be matched to a chain of mesh vertices, and the faces springrep could not integrate.
 #[derive(Debug, Clone)]
@@ -49,15 +53,22 @@ impl CadModel {
     /// Solids that touch at a point or along a line, or nearly touch, lie closer together there
     /// than their vertices move. Where the move makes two meshes overlap, the vertices of the
     /// overlap are held on the CAD surface and the move made again, until none do, and the rest
-    /// of each face makes up its volume. Solids that overlapped as deeply before are left to it.
+    /// of each face makes up its volume.
+    ///
+    /// Where the facets of solids that only touch overlap whether they move or not, as those of a
+    /// ring do on the wall it lies against, the vertices inside a curved face step back until they
+    /// do not, by no more than the face's deflection, and are held there. Solids that overlap in
+    /// the CAD, or are not imprinted, are left as they are.
     pub(super) fn move_apart(
         &self,
         topo: &Topology,
         mesh: &mut SurfaceMesh,
         face_tol: &[(f64, f64)],
         solid_faces: &[(u32, Vec<i64>)],
+        touching: &mut HashMap<(usize, usize), bool>,
     ) -> Result<FaceVolumeReport> {
-        let start = mesh.vertices.clone();
+        let surface = mesh.vertices.clone();
+        let mut start = surface.clone();
         let solids = solid_triangles(mesh, solid_faces);
         let contact = CONTACT_DEPTH * self.size();
         let overlaps = |vertices: &[[f64; 3]]| {
@@ -66,6 +77,9 @@ impl CadModel {
         let mut before: Option<HashMap<(usize, usize), f64>> = None;
         let mut held = BTreeSet::new();
         let mut volumes = FaceVolumes::new();
+        let mut stepped_back = 0;
+        // The mesh before any vertex steps back, to return to if that does not help.
+        let mut as_it_was: Option<(Vec<[f64; 3]>, FaceVolumeReport, f64)> = None;
         loop {
             mesh.vertices.clone_from(&start);
             let report = self.preserve_face_volumes(topo, mesh, face_tol, &held, &mut volumes)?;
@@ -89,10 +103,49 @@ impl CadModel {
                 .filter(|&v| mesh.vertices[v] != start[v])
                 .map(|v| v as u32)
                 .collect();
-            if pushed.is_empty() {
-                return Ok(report);
+            if !pushed.is_empty() {
+                held.extend(pushed);
+                continue;
             }
-            held.extend(pushed);
+            let depth = found.iter().map(|o| o.max_depth).fold(0.0, f64::max);
+            let (kept, kept_report, kept_depth) =
+                as_it_was.get_or_insert_with(|| (mesh.vertices.clone(), report.clone(), depth));
+            let mut moved = false;
+            if stepped_back < STEPS_BACK && self.imprinted() {
+                stepped_back += 1;
+                let pairs: Vec<(usize, usize)> = found
+                    .iter()
+                    .map(|o| (o.solid_a, o.solid_b))
+                    .filter(|&pair| {
+                        *(touching.entry(pair)).or_insert_with(|| self.only_touch(pair))
+                    })
+                    .collect();
+                let reach = inside_a_curved_face(topo, mesh, face_tol);
+                let moves = transport_mesher::overlap::step_back(
+                    &mesh.vertices,
+                    &solids,
+                    &pairs,
+                    contact,
+                    |v| reach[v] > 0.0,
+                );
+                for (v, by) in moves {
+                    let to: [f64; 3] = std::array::from_fn(|k| mesh.vertices[v][k] + by[k]);
+                    let away: [f64; 3] = std::array::from_fn(|k| to[k] - surface[v][k]);
+                    let far = away.iter().map(|x| x * x).sum::<f64>().sqrt();
+                    let share = (reach[v] / far).min(1.0);
+                    let to = std::array::from_fn(|k| surface[v][k] + share * away[k]);
+                    moved |= to != start[v];
+                    start[v] = to;
+                    held.insert(v as u32);
+                }
+            }
+            if !moved {
+                if depth < *kept_depth {
+                    return Ok(report);
+                }
+                mesh.vertices.clone_from(kept);
+                return Ok(kept_report.clone());
+            }
         }
     }
 
@@ -300,6 +353,26 @@ impl CadModel {
             faces_integration_failed,
         })
     }
+}
+
+/// For each vertex, how far it may step back: the deflection of the curved face of one solid that
+/// it lies inside, or nothing if it is on an edge, a flat face or one that two solids share.
+fn inside_a_curved_face(topo: &Topology, mesh: &SurfaceMesh, face_tol: &[(f64, f64)]) -> Vec<f64> {
+    let mut face_of = vec![0; mesh.vertices.len()];
+    let mut reach = vec![0.0; mesh.vertices.len()];
+    for (t, &fid) in mesh.triangles.iter().zip(&mesh.triangle_face_ids) {
+        let face = &topo.faces[fid as usize - 1];
+        for &v in t {
+            let v = v as usize;
+            if face_of[v] == 0 && !face.planar && face.owners.len() == 1 {
+                reach[v] = face_tol[fid as usize - 1].0;
+            } else if face_of[v] != fid {
+                reach[v] = 0.0;
+            }
+            face_of[v] = fid;
+        }
+    }
+    reach
 }
 
 /// Points spaced evenly along a curve, those between its ends moved off it so that the

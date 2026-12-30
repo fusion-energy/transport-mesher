@@ -352,10 +352,18 @@ impl CadModel {
         let mut folds_refined = 0;
         let mut refinement = 0;
         let mut face_volumes = None;
+        // Pairs of solids whose meshes overlap, and whether they only touch in the CAD.
+        let mut touching = HashMap::new();
         let (mesh, folds, solids, crossings) = loop {
             let mut mesh = self.mesh_surfaces(&topo, &face_tol, &target, &even)?;
             if preserve_face_volumes {
-                face_volumes = Some(self.move_apart(&topo, &mut mesh, &face_tol, &solid_faces)?);
+                face_volumes = Some(self.move_apart(
+                    &topo,
+                    &mut mesh,
+                    &face_tol,
+                    &solid_faces,
+                    &mut touching,
+                )?);
             }
             mesh.drop_fins(&bounds);
             let folds = self.find_folds(&topo, &mesh);
@@ -394,7 +402,7 @@ impl CadModel {
                     Vec::new()
                 }
             },
-            || self.find_overlaps(&mesh, &solids),
+            || self.find_overlaps(&mesh, &solids, &touching),
         );
         let mut crossing = Vec::new();
         if check {
