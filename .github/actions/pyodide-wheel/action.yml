@@ -1,0 +1,31 @@
+name: Pyodide wheel
+description: Build the Pyodide wheel into dist/ and mesh a model with it inside Pyodide
+
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: wasm32-unknown-emscripten
+    # The Python that Pyodide 314 has.
+    - uses: actions/setup-python@v7
+      with:
+        python-version: "3.14"
+    # pyodide-build supports a range of Pyodide releases, so the two versions go
+    # together.
+    - name: Build the Pyodide wheel
+      shell: bash
+      run: |
+        pip install pyodide-build==0.39.1
+        pyodide xbuildenv install 314.0.7
+        pyodide xbuildenv install-emscripten
+        pyodide build -o dist
+    # CadQuery only writes the model, in an environment of its own.
+    - name: Mesh a model in Pyodide
+      shell: bash
+      run: |
+        pip install uv
+        uv run --no-project --python 3.12 --with cadquery python tests/wasm/model.py model.step
+        pyodide venv .venv-pyodide
+        .venv-pyodide/bin/pip install dist/*.whl
+        .venv-pyodide/bin/python tests/wasm/in_pyodide.py model.step

@@ -1,0 +1,25 @@
+[package]
+name = "transport-mesher"
+version.workspace = true
+edition = "2024"
+description = "Watertight triangle and conformal tetrahedral meshing for particle transport"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/fusion-energy/transport-mesher"
+readme = "../../README.md"
+keywords = ["mesh", "tetrahedral", "triangulation", "delaunay", "neutronics"]
+categories = ["science", "mathematics", "simulation"]
+
+[dependencies]
+geometry-predicates = "0.3.0"
+log = "0.4"
+rayon = "1.10"
+rustc-hash = "2.1"
+smallvec = "1.13"
+spade = "2.15"
+
+[dev-dependencies]
+criterion = { version = "0.8", features = ["html_reports"] }
+
+[[bench]]
+name = "volume_mesh"
+harness = false

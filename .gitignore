@@ -1,0 +1,40 @@
+# Rust
+target/
+**/*.rs.bk
+**/mutants.out*/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+*.so
+*.dylib
+*.pyd
+.venv/
+
+# Editors and tools
+.claude/
+.idea/
+.vscode/
+
+# Local scripts
+/_*.py
+/_*.sh
+
+# Mesh and transport outputs
+*.h5m
+*.vtk
+*.vtkhdf
+*.svg
+*.txt
+*.xml
+*.out
+statepoint.*.h5
+particle_*.h5
+summary.h5
+
+# CAD geometry is private and must never enter the repository
+*.step
+*.stp
+*.brep

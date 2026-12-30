@@ -1,0 +1,21 @@
+[package]
+name = "transport-mesher-python"
+version.workspace = true
+edition = "2024"
+description = "Python bindings for transport-mesher"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[lib]
+name = "transport_mesher"
+crate-type = ["cdylib"]
+# Its name is the core crate's, whose documentation it would overwrite.
+doc = false
+
+[dependencies]
+transport-mesher-core = { path = "../transport-mesher", package = "transport-mesher" }
+pyo3 = { version = "0.29", features = ["extension-module", "abi3-py310"] }
+log = "0.4"
+rayon = "1.10"
+numpy = "0.29"
+transport-mesher-cad = { path = "../transport-mesher-cad" }

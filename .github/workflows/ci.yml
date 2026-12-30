@@ -1,0 +1,215 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  # Stacked PRs target another feature branch rather than main. Run the normal
+  # checks for every PR so each layer in a stack gets independent validation.
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust build & test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: cargo test --all
+      - run: cargo publish --dry-run -p transport-mesher
+
+  python:
+    name: Python wheel build (CadQuery ${{ matrix.cadquery }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cadquery: ["stable", "master"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install maturin
+      - run: maturin build --release -m crates/transport-mesher-python/Cargo.toml
+      - run: pip install target/wheels/*.whl
+      - run: python -c "import transport_mesher; print('transport_mesher imported successfully')"
+      - name: Install test dependencies
+        # openmc (DAGMC/MOAB wheel index) is needed even here:
+        # model_benchmark_zoo imports it at package-import time.
+        run: |
+          pip install pytest numpy
+          pip install --extra-index-url https://shimwell.github.io/wheels openmc
+          pip install git+https://github.com/fusion-energy/model_benchmark_zoo
+      # Select CadQuery last so other dependencies cannot replace this choice.
+      - name: Install CadQuery (${{ matrix.cadquery }})
+        run: |
+          if [[ "${{ matrix.cadquery }}" == "master" ]]; then
+            pip install --upgrade "cadquery @ git+https://github.com/CadQuery/cadquery@master"
+          else
+            pip install --upgrade cadquery
+          fi
+      # The zoo sweeps have a job of their own, and the surface quality sweep is
+      # in slow-suites.yml. Deselected below: needs ENDF nuclear data.
+      - name: Python tests (fast suites)
+        run: |
+          python -m pytest -q \
+            tests/test_volume_mesh_volume.py \
+            tests/test_volume_mesh_conforming.py \
+            tests/test_volume_mesh_conformal.py \
+            tests/test_freeform_tets.py \
+            tests/test_shared_interface_tet_mesh.py \
+            tests/test_surface_mesh_volume.py \
+            tests/test_volume_vs_cad.py \
+            tests/test_surface_mesh_area.py \
+            tests/test_tet_surface_sound.py \
+            tests/test_tets_between_solids.py \
+            tests/test_mesh_overlap.py \
+            tests/test_two_touching_cuboids.py \
+            tests/test_requirements.py \
+            tests/test_watertight_manifold.py \
+            tests/test_mesh_face.py \
+            tests/test_mesh_shape.py \
+            tests/test_cad_overlap_detection.py \
+            tests/test_step.py \
+            tests/test_mesh_options.py \
+            tests/test_self_crossing.py \
+            tests/test_flat_folds.py \
+            tests/test_zoo_at_coarse_tolerances.py \
+            tests/test_imprint_internal_edges.py \
+            tests/test_face_volumes.py \
+            tests/test_grid_faces.py \
+            tests/test_zoo_closed_and_apart.py \
+            --deselect tests/test_requirements.py::TestOpenMCTransport::test_dagmc_transport_runs
+
+  zoo:
+    name: Zoo sweeps (CadQuery ${{ matrix.cadquery }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cadquery: ["stable", "master"]
+    # Nothing here is xfailed: every failure is a regression.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install maturin
+      - run: maturin build --release -m crates/transport-mesher-python/Cargo.toml
+      - run: pip install target/wheels/*.whl
+      - name: Install test dependencies
+        run: |
+          pip install pytest numpy
+          pip install --extra-index-url https://shimwell.github.io/wheels openmc
+          pip install git+https://github.com/fusion-energy/model_benchmark_zoo
+      - name: Install CadQuery (${{ matrix.cadquery }})
+        run: |
+          if [[ "${{ matrix.cadquery }}" == "master" ]]; then
+            pip install --upgrade "cadquery @ git+https://github.com/CadQuery/cadquery@master"
+          else
+            pip install --upgrade cadquery
+          fi
+      # -rf so the tail is the defect list, and --tb=short because each failure
+      # already carries its measured error and its tracking issue.
+      - name: Zoo sweeps
+        run: |
+          set -o pipefail
+          python -m pytest -q -rf --tb=short \
+            tests/test_volume_fill_zoo.py \
+            tests/test_volume_mesh_zoo.py 2>&1 | tee zoo.log
+      # Put the defect list on the run page, so a failure is readable without
+      # anyone opening a log to find it -- an unread red job hides just as
+      # effectively as an xfail did.
+      - name: Report the defect list
+        if: always()
+        run: |
+          {
+            echo "## Zoo sweeps (CadQuery ${{ matrix.cadquery }})"
+            echo
+            if grep -qE "^FAILED" zoo.log; then
+              echo "| failing test | detail |"
+              echo "|---|---|"
+              grep -E "^FAILED" zoo.log \
+                | sed -E 's/^FAILED ([^ ]+)( - )?(.*)$/| `\1` | \3 |/'
+              echo
+              echo "Both suites passed on main, so every row is a regression."
+            else
+              echo "No failures."
+            fi
+            echo
+            tail -1 zoo.log
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  wasm:
+    name: WebAssembly (plain and Pyodide)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      # Leaves the model it meshed in model.step.
+      - uses: ./.github/actions/pyodide-wheel
+      - name: Mesh the same model with the Rust crates on wasm32-unknown-unknown
+        run: |
+          cargo build --release --target wasm32-unknown-unknown -p transport-mesher-cad --example wasm
+          node tests/wasm/plain.mjs target/wasm32-unknown-unknown/release/examples/wasm.wasm model.step
+
+  transport:
+    name: Transport smoke (OpenMC, CadQuery ${{ matrix.cadquery }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cadquery: ["stable", "master"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install maturin
+      - run: maturin build --release -m crates/transport-mesher-python/Cargo.toml
+      - run: pip install target/wheels/*.whl
+      - name: Install test dependencies (incl. DAGMC/MOAB-enabled OpenMC)
+        # libglu: needed by cad_to_dagmc's VTK dependency chain on a headless runner.
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q libglu1-mesa
+          pip install pytest numpy
+          pip install --extra-index-url https://shimwell.github.io/wheels openmc
+          pip install git+https://github.com/fusion-energy/model_benchmark_zoo
+          # Unpinned, so that CI has the versions users get.
+          pip install cad_to_dagmc dagmc_h5m_file_inspector
+      - name: Install CadQuery (${{ matrix.cadquery }})
+        run: |
+          if [[ "${{ matrix.cadquery }}" == "master" ]]; then
+            pip install --upgrade "cadquery @ git+https://github.com/CadQuery/cadquery@master"
+          else
+            pip install --upgrade cadquery
+          fi
+      # End-to-end: surface mesh -> DAGMC transport, and tet mesh -> OpenMC
+      # unstructured-mesh (MOAB) flux tally. Zero-config nuclear data (bundled
+      # He4 library). The pip-installed openmc binary is on PATH via the
+      # Python environment, so openmc.run() resolves the MOAB-enabled build.
+      - name: Transport tests
+        run: |
+          python -m pytest -q \
+            tests/test_transport_check.py \
+            tests/test_multisolid_transport.py \
+            tests/test_tet_mesh_transport.py \
+            tests/test_openmc_integration.py
