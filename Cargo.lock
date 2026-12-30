@@ -730,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "transport-mesher"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "criterion",
  "geometry-predicates",
@@ -743,7 +743,7 @@ dependencies = [
 
 [[package]]
 name = "transport-mesher-cad"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "rayon",
  "springrep",
@@ -752,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "transport-mesher-python"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "log",
  "numpy",
