@@ -5,8 +5,8 @@ Three layers, in order of cost and certainty:
 1. ``check_mesh_topology``: DETERMINISTIC, no dependencies. Proves every
    solid's surface is a closed 2-manifold: every edge shared by exactly two
    triangles (no unconnected/dangling "open" edges, no non-manifold edges
-   shared by 3+), no degenerate or duplicate triangles. A hard guarantee for
-   the class of defects it covers.
+   shared by 3+) that face the same side of the surface, no degenerate or
+   duplicate triangles. A hard guarantee for the class of defects it covers.
 
 2. ``check_mesh_coarseness``: DETERMINISTIC, no dependencies. Flags the mesh
    as "too coarse" when adjacent facets fold back on themselves (dihedral
@@ -66,19 +66,27 @@ def check_mesh_topology(vertices, triangles_by_solid_by_face):
 
     Returns ``{clean: bool, solids: {sid: {...}}, ...}`` reporting, per solid:
     ``open_edges`` (edges used by one triangle: unconnected/dangling),
-    ``non_manifold_edges`` (used by 3+), ``degenerate`` (zero-area/repeated
-    index), ``duplicate`` (same triangle twice). ``clean`` is True iff all are
-    zero for every solid. Vectorised: fast even for >300k-triangle meshes.
+    ``non_manifold_edges`` (used by 3+), ``wrong_way_edges`` (used by two
+    triangles that face opposite sides of the surface, as around a face turned
+    inside out), ``degenerate`` (zero-area/repeated index), ``duplicate`` (same
+    triangle twice). ``clean`` is True iff all are zero for every solid.
+    Vectorised: fast even for >300k-triangle meshes.
+
+    A face given under another solid only is taken to face out of that one, so
+    into this one. A whole closed surface turned inside out has no
+    ``wrong_way_edges``.
     """
     V = np.asarray(vertices, float)
     report = {"clean": True, "solids": {}}
     for sid, faces in triangles_by_solid_by_face.items():
         tris = []
-        for fid in faces:
-            tris.extend(_owned_face_tris(triangles_by_solid_by_face, fid))
+        for fid, own in faces.items():
+            tris.extend(own or [
+                [a, c, b] for a, b, c in _owned_face_tris(triangles_by_solid_by_face, fid)])
         if not tris:
             report["solids"][sid] = {"open_edges": 0, "non_manifold_edges": 0,
-                                     "degenerate": 0, "duplicate": 0, "clean": True}
+                                     "wrong_way_edges": 0, "degenerate": 0,
+                                     "duplicate": 0, "clean": True}
             continue
         T = np.asarray(tris, dtype=np.int64)              # (n, 3)
         # degenerate: a repeated vertex index, or ~zero area
@@ -90,15 +98,20 @@ def check_mesh_topology(vertices, triangles_by_solid_by_face):
         tsort = np.sort(T, axis=1)
         tsort = tsort[np.lexsort(tsort.T)]
         dup = int(np.count_nonzero(np.all(tsort[1:] == tsort[:-1], axis=1)))
-        # edge manifoldness: every undirected edge must appear exactly twice
+        # edge manifoldness: every undirected edge must appear exactly twice,
+        # once each way
         e = np.concatenate([T[:, [0, 1]], T[:, [1, 2]], T[:, [2, 0]]], axis=0)
+        forward = e[:, 0] < e[:, 1]
         e = np.sort(e, axis=1)
-        _, ecounts = np.unique(e[:, 0] * len(V) + e[:, 1], return_counts=True)
+        _, edge, ecounts = np.unique(
+            e[:, 0] * len(V) + e[:, 1], return_inverse=True, return_counts=True)
         open_e = int(np.count_nonzero(ecounts == 1))
         nm_e = int(np.count_nonzero(ecounts > 2))
-        ok = (open_e == 0 and nm_e == 0 and degen == 0 and dup == 0)
+        ways = np.bincount(edge.ravel(), weights=forward)
+        wrong_e = int(np.count_nonzero((ecounts == 2) & (ways != 1)))
+        ok = (open_e == 0 and nm_e == 0 and wrong_e == 0 and degen == 0 and dup == 0)
         report["solids"][sid] = {
-            "open_edges": open_e, "non_manifold_edges": nm_e,
+            "open_edges": open_e, "non_manifold_edges": nm_e, "wrong_way_edges": wrong_e,
             "degenerate": degen, "duplicate": dup, "clean": ok,
         }
         report["clean"] = report["clean"] and ok
@@ -232,6 +245,7 @@ def assess_mesh(vertices, triangles_by_solid_by_face, length_unit="cm"):
                 f"solid {sid}: surface is not a closed manifold "
                 f"({s['open_edges']} open/dangling edges, "
                 f"{s['non_manifold_edges']} non-manifold, "
+                f"{s['wrong_way_edges']} between facets turned opposite ways, "
                 f"{s['degenerate']} degenerate, {s['duplicate']} duplicate "
                 f"triangles), not transport-ready.")
     for sid, s in coarse["solids"].items():
