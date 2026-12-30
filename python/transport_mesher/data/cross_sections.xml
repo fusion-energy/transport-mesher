@@ -1,0 +1,10 @@
+<?xml version='1.0' encoding='utf-8'?>
+<!-- Minimal bundled cross-section library for the DAGMC transport-readiness
+     self-test (transport_check.py). One light neutron scatterer (He4) is
+     enough and ideal: the check only exercises DAGMC's geometry ray-fire,
+     and He4's strong, near-absorption-free elastic scattering makes each
+     neutron cross the surface many times, maximising ray-fire coverage so
+     rare leaky facets are actually hit. ~280 KB. -->
+<cross_sections>
+  <library materials="He4" path="neutron/He4.h5" type="neutron"/>
+</cross_sections>

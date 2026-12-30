@@ -1,0 +1,22 @@
+[package]
+name = "transport-mesher-cad"
+version.workspace = true
+edition = "2024"
+description = "Reads STEP files and meshes their solids with transport-mesher"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/fusion-energy/transport-mesher"
+# crates.io takes no git dependency: publish once a springrep release has what is used here.
+publish = false
+
+[dependencies]
+transport-mesher = { path = "../transport-mesher" }
+rayon = "1.10"
+# Reads CAD: STEP files, their imprint, and their curves, surfaces, areas and volumes. Its mesher
+# is not used. This commit of main has the imprint within a contact tolerance
+# (springcraft-ai/springrep#1037): back to crates.io once a release has it.
+springrep = { git = "https://github.com/springcraft-ai/springrep", rev = "85490192529efa5f78f1225f2f22293d042d087b" }
+
+# A module for tests/wasm/plain.mjs to run.
+[[example]]
+name = "wasm"
+crate-type = ["cdylib"]

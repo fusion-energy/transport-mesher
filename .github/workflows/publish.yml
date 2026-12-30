@@ -1,0 +1,227 @@
+name: Publish
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: >-
+          Build the wheels at this version (X.Y.Z), as a release tagged with it
+          would. Empty builds at the version committed in Cargo.toml. A dispatch
+          never publishes.
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  # The release's tag, X.Y.Z or vX.Y.Z, sets the version: each job writes it into
+  # Cargo.toml (scripts/set_version.py), which the wheels and the crate read. The
+  # version committed there is only what an untagged build reports.
+  version:
+    name: Version from the release tag
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: version
+        name: Read the version from the tag
+        shell: bash
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          DISPATCHED: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          requested="${TAG:-$DISPATCHED}"
+          if [ -z "$requested" ]; then
+            echo "No tag or version given; building at the version in Cargo.toml."
+            echo "version=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          version="$(python3 scripts/set_version.py "$requested")"
+          git checkout -- Cargo.toml
+          echo "Building $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Set the release version
+        if: needs.version.outputs.version != ''
+        shell: bash
+        run: python scripts/set_version.py "${{ needs.version.outputs.version }}"
+      - name: Build wheels
+        uses: PyO3/maturin-action@v1
+        with:
+          target: x86_64
+          args: --release --out dist -m crates/transport-mesher-python/Cargo.toml -i /opt/python/cp310-cp310/bin/python
+          manylinux: auto
+      # A wheel can build cleanly and still fail to load, and nothing in the
+      # build reports that. Importing it here keeps a broken wheel from
+      # becoming an artifact that the publish job would upload.
+      - name: Smoke test the wheel
+        shell: bash
+        run: |
+          python -m pip install --quiet dist/*.whl
+          python -c "import transport_mesher; print('extension module imports', transport_mesher.__file__)"
+      # The wheel has to carry the version the tag names, or PyPI would get it
+      # under another one. A pre-release's PEP 440 spelling differs from its tag
+      # (0.6.0-rc.1 is 0.6.0rc1), so only plain X.Y.Z is compared here.
+      - name: Check the wheel's version
+        if: needs.version.outputs.version != ''
+        shell: bash
+        env:
+          EXPECTED: ${{ needs.version.outputs.version }}
+        run: |
+          built="$(python -c "import importlib.metadata as m; print(m.version('transport-mesher'))")"
+          echo "wheel version $built, tag version $EXPECTED"
+          if [[ "$EXPECTED" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ "$built" != "$EXPECTED" ]; then
+            echo "::error::The wheel was built as $built, not $EXPECTED."
+            exit 1
+          fi
+      # The cad subpackage is pure Python shipped inside the wheel, so importing
+      # it catches a corrupt or broken source file that the compiled core check
+      # above would not reach.
+      - name: Smoke test the cad subpackage
+        shell: bash
+        run: |
+          python -c "import transport_mesher.cad; print('cad subpackage imports')"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheels-linux-x86_64
+          path: dist
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Set the release version
+        if: needs.version.outputs.version != ''
+        shell: bash
+        run: python scripts/set_version.py "${{ needs.version.outputs.version }}"
+      - name: Build wheels
+        uses: PyO3/maturin-action@v1
+        with:
+          target: x64
+          args: --release --out dist -m crates/transport-mesher-python/Cargo.toml
+      - name: Smoke test the wheel
+        shell: bash
+        run: |
+          python -m pip install --quiet dist/*.whl
+          python -c "import transport_mesher; print('extension module imports', transport_mesher.__file__)"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheels-windows-x64
+          path: dist
+
+  macos:
+    needs: version
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Set the release version
+        if: needs.version.outputs.version != ''
+        shell: bash
+        run: python scripts/set_version.py "${{ needs.version.outputs.version }}"
+      # One job builds both, since macOS runners are scarce and an arm64 one
+      # cross compiles for x86_64.
+      - name: Build the arm64 wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          target: aarch64-apple-darwin
+          args: --release --out dist -m crates/transport-mesher-python/Cargo.toml
+      - name: Build the x86_64 wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          target: x86_64-apple-darwin
+          args: --release --out dist -m crates/transport-mesher-python/Cargo.toml
+      # The x86_64 wheel cannot be loaded natively here.
+      - name: Smoke test the arm64 wheel
+        shell: bash
+        run: |
+          python -m pip install --quiet dist/*arm64.whl
+          python -c "import transport_mesher; print('extension module imports', transport_mesher.__file__)"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheels-macos
+          path: dist
+
+  pyodide:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set the release version
+        if: needs.version.outputs.version != ''
+        shell: bash
+        run: python3 scripts/set_version.py "${{ needs.version.outputs.version }}"
+      - uses: ./.github/actions/pyodide-wheel
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheels-pyodide
+          path: dist
+
+  publish:
+    name: Publish to PyPI
+    needs: [linux, windows, macos, pyodide]
+    runs-on: ubuntu-latest
+    # Linux and Windows are required. macOS is not: GitHub often has no macOS
+    # runner free, and cancels the job after 15 minutes. Nor is Pyodide, whose
+    # build tools are downloaded each time. Re-running the failed jobs later
+    # builds the missing wheels and runs this job again, which adds them to the
+    # release.
+    if: >-
+      !cancelled()
+      && github.event_name == 'release' && github.event.action == 'published'
+      && needs.linux.result == 'success' && needs.windows.result == 'success'
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: wheels-*
+          path: dist
+          merge-multiple: true
+      - name: List distribution files
+        run: ls -la dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          # The wheels an earlier attempt of this run uploaded.
+          skip-existing: true
+
+  crate:
+    name: Publish to crates.io
+    needs: [version, linux, windows]
+    if: github.event_name == 'release' && github.event.action == 'published'
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - run: python3 scripts/set_version.py "${{ needs.version.outputs.version }}"
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      # Cargo.toml carries the version just written, so the tree is not clean.
+      - run: cargo publish -p transport-mesher --allow-dirty
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}

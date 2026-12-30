@@ -1,0 +1,53 @@
+name: Slow suites
+
+# The surface zoo and surface quality sweeps, too slow for every pull request.
+
+on:
+  schedule:
+    # Mondays 03:00 UTC
+    - cron: "0 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      suites:
+        description: "pytest targets to run (space separated)"
+        required: false
+        default: "tests/test_surface_mesh_zoo.py tests/test_surface_mesh_quality.py"
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  zoo:
+    name: Surface sweeps (CadQuery ${{ matrix.cadquery }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cadquery: ["stable", "master"]
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install maturin
+      - run: maturin build --release -m crates/transport-mesher-python/Cargo.toml
+      - run: pip install target/wheels/*.whl
+      - name: Install test dependencies
+        run: |
+          pip install pytest numpy
+          pip install --extra-index-url https://shimwell.github.io/wheels openmc
+          pip install git+https://github.com/fusion-energy/model_benchmark_zoo
+      - name: Install CadQuery (${{ matrix.cadquery }})
+        run: |
+          if [[ "${{ matrix.cadquery }}" == "master" ]]; then
+            pip install --upgrade "cadquery @ git+https://github.com/CadQuery/cadquery@master"
+          else
+            pip install --upgrade cadquery
+          fi
+      - name: Surface sweeps
+        run: |
+          python -m pytest -q -rxX --tb=short \
+            ${{ github.event.inputs.suites || 'tests/test_surface_mesh_zoo.py tests/test_surface_mesh_quality.py' }}

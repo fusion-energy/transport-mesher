@@ -1,0 +1,43 @@
+[build-system]
+requires = ["maturin>=1.0,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "transport-mesher"
+dynamic = ["version"]
+description = "Watertight triangle and conformal tetrahedral meshing of CAD for particle transport"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
+requires-python = ">=3.10"
+dependencies = ["numpy"]
+keywords = ["mesh", "tetrahedral", "CAD", "DAGMC", "OpenMC", "neutronics"]
+classifiers = [
+    "Intended Audience :: Science/Research",
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+
+[project.urls]
+Repository = "https://github.com/fusion-energy/transport-mesher"
+Issues = "https://github.com/fusion-energy/transport-mesher/issues"
+
+[project.optional-dependencies]
+# transport_check needs OpenMC built with DAGMC too, which PyPI does not have.
+transport = ["dagmc_h5m_file_inspector>=0.7.2"]
+
+[tool.maturin]
+manifest-path = "crates/transport-mesher-python/Cargo.toml"
+python-source = "python"
+module-name = "transport_mesher.transport_mesher"
+# Bundle the minimal cross-section library used by the transport-readiness
+# self-test (transport_check.py) so it runs with zero configuration.
+include = ["python/transport_mesher/data/**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "local: full-coverage local-only regression sweep (not run in CI; see tests/test_local_regression.py)",
+]
