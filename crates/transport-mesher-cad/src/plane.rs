@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use springrep::geom::Surface;
+use springrep::math::Vec3;
 use transport_mesher::mesher::EdgeInput;
 
 use super::WELD_REL_TOL;
@@ -14,9 +15,9 @@ pub(super) const SPACING_SAMPLES: usize = 16;
 
 /// The parameter steps `[du, dv]` of a curved face's grid: the longest each way that keeps every
 /// edge of the mesh within the angle (radians) and the deflection of the surface and no longer
-/// than `longest`, from the normal curvature along each parameter over the box the face's loops
-/// span. A direction the surface does not curve in (along a cylinder) gets no grid lines: its
-/// step is the box's extent.
+/// than `longest`, from the [`bends`] of the surface over the box the face's loops span. A
+/// direction the surface does not curve in (along a cylinder) gets no grid lines: its step is the
+/// box's extent.
 pub(super) fn spacing(
     surface: &Surface,
     wires: &[Vec<EdgeInput>],
@@ -24,46 +25,16 @@ pub(super) fn spacing(
     ang: f64,
     longest: f64,
 ) -> [f64; 2] {
-    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-    for p in wires.iter().flatten().flat_map(|e| &e.uv_points) {
-        for k in 0..2 {
-            lo[k] = lo[k].min(p[k]);
-            hi[k] = hi[k].max(p[k]);
-        }
-    }
+    let (lo, hi) = bounds(wires.iter().flatten().flat_map(|e| &e.uv_points));
     let extent = [hi[0] - lo[0], hi[1] - lo[1]];
     if !(extent[0] > 0.0 && extent[1] > 0.0) {
         return [1.0, 1.0];
     }
-    // The longest chord within the angle and the deflection where the curvature is `k`.
-    let chord = |k: f64| {
-        if k > 0.0 {
-            (ang / k).min((8.0 * lin / k).sqrt())
-        } else {
-            f64::INFINITY
-        }
-    };
-    let n = SPACING_SAMPLES;
     let mut step = [f64::INFINITY; 2];
-    for i in 0..=n {
-        for j in 0..=n {
-            let u = lo[0] + extent[0] * i as f64 / n as f64;
-            let v = lo[1] + extent[1] * j as f64 / n as f64;
-            let (_, su, sv) = surface.d1(u, v);
-            let normal = su.cross(sv);
-            let area = normal.norm();
-            // A pole, where the normal is not the cross product's.
-            if area.is_nan() || area <= 0.0 {
-                continue;
-            }
-            let (suu, _, svv) = surface.d2(u, v);
-            for (k, d, dd) in [(0, su, suu), (1, sv, svv)] {
-                let speed = d.norm();
-                if speed > 0.0 {
-                    let curvature = (normal.dot(dd) / area).abs() / (speed * speed);
-                    step[k] = step[k].min(chord(curvature).min(longest) / speed);
-                }
-            }
+    for bend in bends(surface, lo, hi) {
+        for k in 0..2 {
+            let curvature = bend.along[k] + bend.twist;
+            step[k] = step[k].min(chord(curvature, lin, ang).min(longest) / bend.speed[k]);
         }
     }
     // Each cell of the grid is split into two triangles along a diagonal, which spans both
@@ -74,6 +45,96 @@ pub(super) fn spacing(
         step = step.map(|h| h * std::f64::consts::FRAC_1_SQRT_2);
     }
     [0, 1].map(|k| step[k].min(extent[k]).max(extent[k] / MAX_GRID as f64))
+}
+
+/// The longest a chord may be across the twist of a surface, anywhere in a box of its parameters:
+/// infinite for one that has none.
+///
+/// The edges of a twisted face can be straight, as those of a ruled one are, and would then have no
+/// points between their ends for the grid inside the face to join.
+pub(super) fn twist_chord(
+    surface: &Surface,
+    lo: [f64; 2],
+    hi: [f64; 2],
+    lin: f64,
+    ang: f64,
+) -> f64 {
+    bends(surface, lo, hi)
+        .map(|bend| chord(bend.twist, lin, ang))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Whether a surface can curve between its parameters as well as along them. The others cannot, and
+/// what comes out for them is round-off.
+pub(super) fn can_twist(surface: &Surface) -> bool {
+    matches!(surface, Surface::Nurbs(_) | Surface::Ruled(_))
+}
+
+/// The longest chord within the angle and the deflection where the curvature is `k`.
+fn chord(k: f64, lin: f64, ang: f64) -> f64 {
+    if k > 0.0 {
+        (ang / k).min((8.0 * lin / k).sqrt())
+    } else {
+        f64::INFINITY
+    }
+}
+
+/// The corners of the box round some points.
+pub(super) fn bounds<'a>(points: impl Iterator<Item = &'a [f64; 2]>) -> ([f64; 2], [f64; 2]) {
+    points.fold(
+        ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]),
+        |(lo, hi), p| {
+            (
+                [lo[0].min(p[0]), lo[1].min(p[1])],
+                [hi[0].max(p[0]), hi[1].max(p[1])],
+            )
+        },
+    )
+}
+
+/// How a surface bends at a point.
+struct Bend {
+    /// The length each parameter covers per unit.
+    speed: [f64; 2],
+    /// The size of the normal curvature along each parameter.
+    along: [f64; 2],
+    /// The size of the curvature mixed between the two. A hyperbolic paraboloid is straight along
+    /// both of its parameters and has this alone. A step `a` one way and `b` the other leave the
+    /// surface by at most ((along[0] + twist) a^2 + (along[1] + twist) b^2) / 2.
+    twist: f64,
+}
+
+/// How a surface bends at a grid of samples over a box of its parameters, leaving out its poles.
+fn bends(surface: &Surface, lo: [f64; 2], hi: [f64; 2]) -> impl Iterator<Item = Bend> {
+    let n = SPACING_SAMPLES;
+    let twists = can_twist(surface);
+    let at = move |k: usize, i: usize| lo[k] + (hi[k] - lo[k]) * i as f64 / n as f64;
+    (0..=n)
+        .flat_map(move |i| (0..=n).map(move |j| (at(0, i), at(1, j))))
+        .filter_map(move |(u, v)| {
+            let (_, su, sv) = surface.d1(u, v);
+            let normal = su.cross(sv);
+            let area = normal.norm();
+            // At a pole the normal is not the cross product's.
+            if area.is_nan() || area <= 0.0 {
+                return None;
+            }
+            let (suu, suv, svv) = surface.d2(u, v);
+            let speed = [su.norm(), sv.norm()];
+            let form = |dd: Vec3| (normal.dot(dd) / area).abs();
+            Some(Bend {
+                speed,
+                along: [
+                    form(suu) / (speed[0] * speed[0]),
+                    form(svv) / (speed[1] * speed[1]),
+                ],
+                twist: if twists {
+                    form(suv) / (speed[0] * speed[1])
+                } else {
+                    0.0
+                },
+            })
+        })
 }
 
 /// Start each edge of a loop exactly where the one before it ends.
