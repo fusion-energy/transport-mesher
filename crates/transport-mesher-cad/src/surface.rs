@@ -15,7 +15,8 @@ use transport_mesher::weld::weld_vertices;
 use super::check::cross_sq;
 use super::even::{curved_both_ways, low_quality, remesh_evenly};
 use super::plane::{
-    MAX_GRID, crossing_chords, fill_poles, interior_points, join_ends, snap_isolines, spacing,
+    MAX_GRID, bounds, can_twist, crossing_chords, fill_poles, interior_points, join_ends,
+    snap_isolines, spacing, twist_chord,
 };
 use super::topology::{MeshFace, Topology};
 use super::{
@@ -273,7 +274,13 @@ impl CadModel {
             for f in part.face_ids() {
                 let i = topo.face_of[p][f.index()] as usize - 1;
                 let (l, a) = face_tol[i];
-                let h = target[i].unwrap_or(f64::INFINITY);
+                let h = target[i].unwrap_or(f64::INFINITY).min(self.across_twist(
+                    p,
+                    f,
+                    topo.faces[i].area,
+                    l,
+                    a,
+                ));
                 for &lp in &part.face(f).loops {
                     for &c in &part.lp(lp).coedges {
                         let class = topo.class_of[p][part.coedge(c).edge.index()];
@@ -409,6 +416,31 @@ impl CadModel {
             triangle_uvs: kept.iter().map(|&t| uvs[t]).collect(),
             edge_params: params,
         })
+    }
+
+    /// The longest the chords of a face's edges may be for its twist (see [`twist_chord`]), and no
+    /// shorter than the finest grid would have them.
+    fn across_twist(&self, p: usize, f: FaceId, area: f64, lin: f64, ang: f64) -> f64 {
+        let part = &self.parts[p];
+        let face = part.face(f);
+        if !can_twist(&face.surface) {
+            return f64::INFINITY;
+        }
+        let uv: Vec<[f64; 2]> = (face.loops.iter())
+            .flat_map(|&lp| part.lp(lp).coedges.iter().copied())
+            .filter(|&c| part.edge(part.coedge(c).edge).curve.is_some())
+            .flat_map(|c| {
+                let (t0, t1) = part.edge(part.coedge(c).edge).range;
+                let ts: Vec<f64> = (0..=8).map(|k| t0 + (t1 - t0) * k as f64 / 8.0).collect();
+                part.coedge_uvs(c, &ts)
+            })
+            .map(|q| [q.x, q.y])
+            .collect();
+        if uv.is_empty() {
+            return f64::INFINITY;
+        }
+        let (lo, hi) = bounds(uv.iter());
+        twist_chord(&face.surface, lo, hi, lin, ang).max(area.sqrt() / MAX_GRID as f64)
     }
 
     /// A face for transport-mesher, with the scale of each parameter its points are given in.
