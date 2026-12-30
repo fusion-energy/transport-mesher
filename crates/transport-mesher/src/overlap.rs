@@ -59,6 +59,7 @@
 use crate::vec3::dist;
 use crate::volume::aabb_bvh::TriangleBvh;
 use rayon::prelude::*;
+use std::collections::BTreeMap;
 
 /// A solid's id paired with its full closed boundary triangles.
 pub type SolidBoundary = (usize, Vec<[usize; 3]>);
@@ -144,6 +145,54 @@ fn shell_representatives(tris: &[[usize; 3]]) -> Vec<usize> {
         .collect()
 }
 
+/// A solid's surface and what of it is tested against the others.
+fn prepare(
+    vertices: &[[f64; 3]],
+    (id, tris): &SolidBoundary,
+    is_shared: impl Fn(usize) -> bool,
+) -> Prepared {
+    let tri_data: Vec<([f64; 3], [f64; 3], [f64; 3])> = tris
+        .iter()
+        .map(|t| (vertices[t[0]], vertices[t[1]], vertices[t[2]]))
+        .collect();
+    let mut lo = [f64::MAX; 3];
+    let mut hi = [f64::MIN; 3];
+    let mut verts: Vec<usize> = Vec::new();
+    let mut edges: Vec<(usize, usize)> = Vec::new();
+    for t in tris {
+        for &v in t {
+            for k in 0..3 {
+                lo[k] = lo[k].min(vertices[v][k]);
+                hi[k] = hi[k].max(vertices[v][k]);
+            }
+            if !is_shared(v) {
+                verts.push(v);
+            }
+        }
+        for &(u, w) in &[(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+            if !is_shared(u) && !is_shared(w) {
+                edges.push((u.min(w), u.max(w)));
+            }
+        }
+    }
+    // Sorted rather than hashed: iteration order here reaches the
+    // reported depth and counts, so it must not vary run to run.
+    verts.sort_unstable();
+    verts.dedup();
+    edges.sort_unstable();
+    edges.dedup();
+    Prepared {
+        id: *id,
+        bvh: TriangleBvh::new(&tri_data),
+        tris: tris.clone(),
+        verts,
+        edges,
+        shells: shell_representatives(tris),
+        lo,
+        hi,
+    }
+}
+
 fn aabbs_disjoint(a: &Prepared, b: &Prepared, pad: f64) -> bool {
     (0..3).any(|k| a.hi[k] + pad < b.lo[k] || b.hi[k] + pad < a.lo[k])
 }
@@ -226,48 +275,7 @@ pub fn find_solid_overlaps(
 
     let prepared: Vec<Prepared> = solids
         .par_iter()
-        .map(|(id, tris)| {
-            let tri_data: Vec<([f64; 3], [f64; 3], [f64; 3])> = tris
-                .iter()
-                .map(|t| (vertices[t[0]], vertices[t[1]], vertices[t[2]]))
-                .collect();
-            let mut lo = [f64::MAX; 3];
-            let mut hi = [f64::MIN; 3];
-            let mut verts: Vec<usize> = Vec::new();
-            let mut edges: Vec<(usize, usize)> = Vec::new();
-            for t in tris {
-                for &v in t {
-                    for k in 0..3 {
-                        lo[k] = lo[k].min(vertices[v][k]);
-                        hi[k] = hi[k].max(vertices[v][k]);
-                    }
-                    if !is_shared(v) {
-                        verts.push(v);
-                    }
-                }
-                for &(u, w) in &[(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-                    if !is_shared(u) && !is_shared(w) {
-                        edges.push((u.min(w), u.max(w)));
-                    }
-                }
-            }
-            // Sorted rather than hashed: iteration order here reaches the
-            // reported depth and counts, so it must not vary run to run.
-            verts.sort_unstable();
-            verts.dedup();
-            edges.sort_unstable();
-            edges.dedup();
-            Prepared {
-                id: *id,
-                bvh: TriangleBvh::new(&tri_data),
-                tris: tris.clone(),
-                verts,
-                edges,
-                shells: shell_representatives(tris),
-                lo,
-                hi,
-            }
-        })
+        .map(|solid| prepare(vertices, solid, is_shared))
         .collect();
 
     // Denominator for `exposure`: the model bounding box's surface area.
@@ -478,6 +486,91 @@ pub fn contact_samples(
     found
 }
 
+/// How far past the other solid's surface a vertex steps back, as a share of how deep it was:
+/// the samples along an edge can miss its deepest point.
+const STEP_BACK_MARGIN: f64 = 0.05;
+
+/// Moves that take each of `pairs` of solids out of one another where they overlap.
+///
+/// A vertex, edge or face of one solid that is inside the other moves to the nearest point of the
+/// other's surface and a little past it. Only the vertices `movable` says may move do. Where a
+/// feature has none, the corners of the triangle it lies behind move the other way.
+///
+/// Returns each vertex to move with its displacement, in vertex order. One pass moves whole
+/// facets by what one point of them needs, so ask again on the moved mesh whether any are left.
+pub fn step_back(
+    vertices: &[[f64; 3]],
+    solids: &[SolidBoundary],
+    pairs: &[(usize, usize)],
+    depth_eps: f64,
+    movable: impl Fn(usize) -> bool + Sync,
+) -> Vec<(usize, [f64; 3])> {
+    let mut wanted: Vec<usize> = pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
+    wanted.sort_unstable();
+    wanted.dedup();
+    let prepared: Vec<Prepared> = solids
+        .par_iter()
+        .filter(|(id, _)| wanted.binary_search(id).is_ok())
+        .map(|solid| prepare(vertices, solid, |_| false))
+        .collect();
+    let of = |id: usize| prepared.iter().find(|p| p.id == id);
+    let mut moves: BTreeMap<usize, [f64; 3]> = BTreeMap::new();
+    for &(a, b) in pairs {
+        let (Some(a), Some(b)) = (of(a), of(b)) else {
+            continue;
+        };
+        for (a, b) in [(a, b), (b, a)] {
+            // What `p`, a point of the feature with these corners, asks of which vertices.
+            let ask = |p: [f64; 3], corners: &[usize]| -> Vec<(usize, [f64; 3])> {
+                if outside_box(&p, b, depth_eps) {
+                    return Vec::new();
+                }
+                let Some((depth, behind)) = depth_inside(&b.bvh, &p, depth_eps) else {
+                    return Vec::new();
+                };
+                let (nearest, _) = b.bvh.nearest_on_surface(&p);
+                let far = 1.0 + STEP_BACK_MARGIN + 2.0 * depth_eps / depth;
+                let out: [f64; 3] = std::array::from_fn(|k| far * (nearest[k] - p[k]));
+                let own: Vec<_> = (corners.iter())
+                    .filter(|&&v| movable(v))
+                    .map(|&v| (v, out))
+                    .collect();
+                if !own.is_empty() {
+                    return own;
+                }
+                (b.tris[behind].iter())
+                    .filter(|&&v| movable(v))
+                    .map(|&v| (v, out.map(|x| -x)))
+                    .collect()
+            };
+            let along = |from: [f64; 3], to: [f64; 3], t: f64| {
+                std::array::from_fn(|k| from[k] + t * (to[k] - from[k]))
+            };
+            let mut asked: Vec<(usize, [f64; 3])> = (a.verts.par_iter())
+                .flat_map_iter(|&v| ask(vertices[v], &[v]))
+                .collect();
+            asked.par_extend(a.edges.par_iter().flat_map_iter(|&(u, w)| {
+                let (p, q) = (vertices[u], vertices[w]);
+                let near = !segment_misses_box(&p, &q, b, depth_eps);
+                (1..8)
+                    .filter(move |_| near)
+                    .flat_map(move |s| ask(along(p, q, f64::from(s) / 8.0), &[u, w]))
+            }));
+            asked.par_extend(a.tris.par_iter().flat_map_iter(|t| {
+                let [p, q, r] = t.map(|v| vertices[v]);
+                ask(std::array::from_fn(|k| (p[k] + q[k] + r[k]) / 3.0), t)
+            }));
+            for (v, by) in asked {
+                let most = moves.entry(v).or_insert([0.0; 3]);
+                if dist(by, [0.0; 3]) > dist(*most, [0.0; 3]) {
+                    *most = by;
+                }
+            }
+        }
+    }
+    moves.into_iter().collect()
+}
+
 /// Test `a`'s features against `b`'s closed surface.
 ///
 /// Returns `((max_depth, inside_vertices, crossing_edges, inside_faces),
@@ -661,6 +754,32 @@ mod tests {
         let a = push_box(&mut v, [0.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
         let b = push_box(&mut v, [offset, 0.0, 0.0], [offset + 10.0, 10.0, 10.0]);
         (v, vec![(1, a), (2, b)])
+    }
+
+    #[test]
+    fn overlapping_boxes_step_back_until_they_do_not_overlap() {
+        let (mut v, s) = two_boxes(9.9);
+        // Only the second box may move, whichever box's corners are inside the other.
+        let moves = step_back(&v, &s, &[(1, 2)], 1e-9, |i| i >= 8);
+        assert!(!moves.is_empty());
+        for (i, by) in moves {
+            assert!(i >= 8);
+            assert!((0.1..0.11).contains(&by[0]), "moved by {by:?}");
+            assert!(by[1].abs() < 1e-12 && by[2].abs() < 1e-12);
+            for k in 0..3 {
+                v[i][k] += by[k];
+            }
+        }
+        assert!(find_solid_overlaps(&v, &s, &[], 1e-9).is_empty());
+    }
+
+    #[test]
+    fn solids_not_asked_about_or_apart_do_not_step_back() {
+        let (v, s) = two_boxes(9.9);
+        assert!(step_back(&v, &s, &[], 1e-9, |_| true).is_empty());
+        assert!(step_back(&v, &s, &[(1, 2)], 1e-9, |_| false).is_empty());
+        let (v, s) = two_boxes(10.0);
+        assert!(step_back(&v, &s, &[(1, 2)], 1e-9, |_| true).is_empty());
     }
 
     #[test]

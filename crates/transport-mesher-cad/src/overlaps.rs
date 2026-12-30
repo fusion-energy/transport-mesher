@@ -138,6 +138,13 @@ impl CadModel {
         separated
     }
 
+    /// Whether two solids (1-based ids) share no material, worked out exactly. False if it could
+    /// not be.
+    pub(super) fn only_touch(&self, (a, b): (usize, usize)) -> bool {
+        let (a, b) = (&self.parts[a - 1], &self.parts[b - 1]);
+        shared_material(a, b).is_ok_and(|shared| shared.is_none_or(|s| is_contact(s.0, a, b)))
+    }
+
     /// Each solid's bounding box, `[x0, y0, z0, x1, y1, z1]`.
     pub(super) fn boxes(&self) -> Vec<[f64; 6]> {
         self.parts
@@ -154,10 +161,12 @@ impl CadModel {
     ///
     /// The exact answer is slow on curved solids, so it is only worked out for pairs whose meshes
     /// overlap at all, and for those in one box: the meshes of solids in one place do not cross.
+    /// `touching` has the pairs for which [`Self::only_touch`] has been asked.
     pub(super) fn find_overlaps(
         &self,
         mesh: &SurfaceMesh,
         solids: &[(usize, Vec<[usize; 3]>)],
+        touching: &HashMap<(usize, usize), bool>,
     ) -> (Vec<Overlap>, Vec<String>) {
         let boxes = self.boxes();
         let contact = CONTACT_DEPTH * self.size();
@@ -178,6 +187,7 @@ impl CadModel {
         }
         let worked_out: Vec<_> = suspects
             .into_par_iter()
+            .filter(|(pair, _)| touching.get(pair) != Some(&true))
             .map(|((a, b), depth)| {
                 let (x, y) = (&self.parts[a - 1], &self.parts[b - 1]);
                 (a, b, depth, shared_material(x, y))
@@ -188,10 +198,7 @@ impl CadModel {
             let (name_a, name_b) = (self.name(a as u32), self.name(b as u32));
             match shared {
                 Ok(Some(region))
-                    if region.0
-                        > OVERLAP_REL_TOL
-                            * measure::volume(&self.parts[a - 1])
-                                .min(measure::volume(&self.parts[b - 1])) =>
+                    if !is_contact(region.0, &self.parts[a - 1], &self.parts[b - 1]) =>
                 {
                     let (volume, area, bounds) = region;
                     // Nothing crosses in the meshes of solids in one place.
@@ -217,6 +224,11 @@ impl CadModel {
         }
         (overlaps, problems)
     }
+}
+
+/// Whether the volume two solids share is no more than rounding makes of solids that touch.
+fn is_contact(shared: f64, a: &Brep, b: &Brep) -> bool {
+    shared <= OVERLAP_REL_TOL * measure::volume(a).min(measure::volume(b))
 }
 
 /// The material two solids share, worked out exactly: its volume, area and box. None if they

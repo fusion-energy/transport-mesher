@@ -78,6 +78,8 @@ jobs:
             tests/test_requirements.py \
             tests/test_watertight_manifold.py \
             tests/test_mesh_face.py \
+            tests/test_twisted_faces.py \
+            tests/test_touching_curved_faces.py \
             tests/test_mesh_shape.py \
             tests/test_cad_overlap_detection.py \
             tests/test_step.py \
