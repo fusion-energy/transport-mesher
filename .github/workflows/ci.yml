@@ -172,6 +172,58 @@ jobs:
           cargo build --release --target wasm32-unknown-unknown -p transport-mesher-cad --example wasm
           node tests/wasm/plain.mjs target/wasm32-unknown-unknown/release/examples/wasm.wasm model.step
 
+  yamc:
+    name: YAMC built with these crates
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: mesher
+      - uses: actions/checkout@v7
+        with:
+          repository: fusion-neutronics/yamc-and-yani
+          path: yamc
+      - uses: dtolnay/rust-toolchain@stable
+      # The versions YAMC asks for are replaced by the checkout above, whatever its version.
+      - name: Point YAMC at this checkout
+        working-directory: yamc
+        run: |
+          for crate in transport-mesher transport-mesher-cad; do
+            cargo add -p yamc-python --optional --path "../mesher/crates/$crate" "$crate"
+          done
+          for crate in transport-mesher transport-mesher-cad; do
+            cargo tree -p yamc-python --features cad -i "$crate" --depth 0 | tee tree.txt
+            grep -q "/mesher/crates/$crate)" tree.txt
+          done
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: yamc
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build and install YAMC
+        working-directory: yamc/packages/yamc
+        run: |
+          pip install maturin
+          maturin build --release --features mesh,cad -o dist
+          pip install "$(ls dist/yamc-*.whl)[test]" "cadquery>=2.8.0"
+      - name: Find the nuclear data release
+        id: data
+        working-directory: yamc
+        run: echo "release=$(python scripts/fetch_test_fixtures.py --print-release)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/yamc
+          key: yamc-test-fixtures-${{ steps.data.outputs.release }}-${{ hashFiles('yamc/scripts/fetch_test_fixtures.py') }}
+      - run: python scripts/fetch_test_fixtures.py
+        working-directory: yamc
+      - name: YAMC's CAD tests
+        working-directory: yamc
+        run: |
+          pytest -q packages/yamc/tests/cad
+          pytest -q $(grep -l 'importorskip("cadquery")' packages/yamc/tests/unit_tests/*.py)
+
   transport:
     name: Transport smoke (OpenMC, CadQuery ${{ matrix.cadquery }})
     runs-on: ubuntu-latest
