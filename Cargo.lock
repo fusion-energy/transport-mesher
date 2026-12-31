@@ -687,8 +687,9 @@ dependencies = [
 
 [[package]]
 name = "springrep"
-version = "2.6.1"
-source = "git+https://github.com/springcraft-ai/springrep?rev=85490192529efa5f78f1225f2f22293d042d087b#85490192529efa5f78f1225f2f22293d042d087b"
+version = "2.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "67cd0c25bb7703749e2010c8c60342964e631d0e8f8ac4d243b4cc18adf90709"
 
 [[package]]
 name = "syn"
