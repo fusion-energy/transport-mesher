@@ -176,18 +176,61 @@ jobs:
           name: wheels-pyodide
           path: dist
 
+  # The source, for conda-forge and for platforms without a wheel. A tag's own
+  # archive does not do, since the version committed there is a placeholder.
+  sdist:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Set the release version
+        if: needs.version.outputs.version != ''
+        shell: bash
+        run: python scripts/set_version.py "${{ needs.version.outputs.version }}"
+      - name: Build the sdist
+        uses: PyO3/maturin-action@v1
+        with:
+          command: sdist
+          args: --out dist
+      # Compiles it, as a user without a wheel would.
+      - name: Smoke test the sdist
+        shell: bash
+        run: |
+          python -m pip install dist/*.tar.gz
+          python -c "import transport_mesher, transport_mesher.cad; print('built from the sdist', transport_mesher.__file__)"
+      - name: Check the sdist's version
+        if: needs.version.outputs.version != ''
+        shell: bash
+        env:
+          EXPECTED: ${{ needs.version.outputs.version }}
+        run: |
+          built="$(python -c "import importlib.metadata as m; print(m.version('transport-mesher'))")"
+          echo "sdist version $built, tag version $EXPECTED"
+          if [[ "$EXPECTED" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ "$built" != "$EXPECTED" ]; then
+            echo "::error::The sdist was built as $built, not $EXPECTED."
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wheels-sdist
+          path: dist
+
   publish:
     name: Publish to PyPI
-    needs: [linux, windows, macos, pyodide]
+    needs: [sdist, linux, windows, macos, pyodide]
     runs-on: ubuntu-latest
-    # Linux and Windows are required. macOS is not: GitHub often has no macOS
-    # runner free, and cancels the job after 15 minutes. Nor is Pyodide, whose
-    # build tools are downloaded each time. Re-running the failed jobs later
-    # builds the missing wheels and runs this job again, which adds them to the
-    # release.
+    # The sdist, Linux and Windows are required. macOS is not: GitHub often has
+    # no macOS runner free, and cancels the job after 15 minutes. Nor is Pyodide,
+    # whose build tools are downloaded each time. Re-running the failed jobs
+    # later builds the missing wheels and runs this job again, which adds them
+    # to the release.
     if: >-
       !cancelled()
       && github.event_name == 'release' && github.event.action == 'published'
+      && needs.sdist.result == 'success'
       && needs.linux.result == 'success' && needs.windows.result == 'success'
     environment: pypi
     permissions:

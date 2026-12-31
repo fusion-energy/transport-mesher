@@ -156,7 +156,7 @@ pytest tests/test_mesh_shape.py
 The Python tests also need [model_benchmark_zoo](https://github.com/fusion-energy/model_benchmark_zoo)
 and OpenMC; [ci.yml](.github/workflows/ci.yml) shows how to install them and which
 suites run on a pull request. A release tagged `X.Y.Z` publishes that version to
-PyPI and crates.io.
+PyPI, as wheels and source, and crates.io.
 
 ## Licence
 
