@@ -47,13 +47,8 @@ pub(super) fn thicknesses(vertices: &[[f64; 3]], surface: &[[usize; 3]]) -> Vec<
 
 /// The target edge length of each triangle: the one `wanted` where that is shorter than its own,
 /// or, if splitting to those makes more than about `most` triangles of all of them, as many times
-/// longer as it takes not to. And whether that was so.
-pub(super) fn affordable(
-    areas: &[f64],
-    own: &[f64],
-    wanted: &[f64],
-    most: f64,
-) -> (Vec<f64>, bool) {
+/// longer as it takes not to.
+pub(super) fn affordable(areas: &[f64], own: &[f64], wanted: &[f64], most: f64) -> Vec<f64> {
     let at = |stretch: f64| own.iter().zip(wanted).map(move |(o, w)| o.min(w * stretch));
     let count = |stretch: f64| -> f64 {
         (areas.iter().zip(at(stretch)))
@@ -64,7 +59,7 @@ pub(super) fn affordable(
     while count(stretch) > most.max(count(f64::INFINITY)) {
         stretch *= 1.05;
     }
-    (at(stretch).collect(), stretch > 1.0)
+    at(stretch).collect()
 }
 
 /// The area of an equilateral triangle with edges of length 1.
@@ -134,13 +129,12 @@ mod tests {
     #[test]
     fn edges_are_only_as_short_as_there_are_triangles_for() {
         let (areas, own, wanted) = ([100.0; 4], [10.0; 4], [1.0, 1.0, 20.0, f64::INFINITY]);
-        let (free, all) = affordable(&areas, &own, &wanted, 1e6);
+        let free = affordable(&areas, &own, &wanted, 1e6);
         assert_eq!(free, [1.0, 1.0, 10.0, 10.0]);
-        let (capped, less) = affordable(&areas, &own, &wanted, 100.0);
-        assert!(!all && less);
+        let capped = affordable(&areas, &own, &wanted, 100.0);
         assert!(capped[0] > 2.0 && capped[0] < 2.6, "{capped:?}");
         assert_eq!((capped[0], capped[2]), (capped[1], 10.0));
         // Nothing is made longer than its own, however few there may be.
-        assert_eq!(affordable(&areas, &own, &wanted, 0.0).0, own);
+        assert_eq!(affordable(&areas, &own, &wanted, 0.0), own);
     }
 }

@@ -193,9 +193,10 @@ def _mesh_model(model, names, configs, check, max_interior_points, imprinted=Tru
         for solid in surface["thin_as_is"]:
             print(f"  Solid {tags[solid - 1]!r} could not be meshed with shorter edges in its thin "
                   "walls, so tets there may be flat")
-        if surface["thin_capped"]:
-            print("  Walls are too thin for target_edge_length to all have edges short enough "
-                  "without too many tets, so some there may be flat")
+        if surface["too_thin"]:
+            names = ", ".join(sorted({repr(tags[solid - 1]) for solid in surface["too_thin"]}))
+            print(f"  WARNING: walls of {names} are too thin for target_edge_length, so most tets "
+                  "there are flat. A shorter one makes them better")
         if unmatched:
             print(f"  WARNING: {unmatched} surface triangle(s) between solids are not a face "
                   "of the tets on both sides")

@@ -54,9 +54,9 @@ pub struct SolidsOutput {
     /// The solids whose thin walls were meshed at the target edge length, as they could not be
     /// with shorter edges.
     pub thin_as_is: Vec<usize>,
-    /// Whether edges in thin walls were made less short than they should be, to not take too
-    /// many tets.
-    pub thin_capped: bool,
+    /// The solids with walls too thin for their target edge length: even with the edges there
+    /// made as short as they may be, their tets are flat.
+    pub too_thin: Vec<usize>,
 }
 
 /// One solid of a [`SolidsOutput`], over vertices of its own.
@@ -138,8 +138,8 @@ struct Refined {
     vertices: Vec<[f64; 3]>,
     triangles: Vec<[usize; 3]>,
     parent: Vec<usize>,
-    /// Whether thin walls would have been split finer but for the triangles it takes.
-    capped: bool,
+    /// The solids with walls too thin for the edges they were given.
+    too_thin: Vec<usize>,
 }
 
 /// The latest attempt at a solid: the surface it was over, and its mesh or why
@@ -243,7 +243,7 @@ impl<'a> Shared<'a> {
             vertices,
             triangles,
             parent,
-            capped: false,
+            too_thin: Vec::new(),
         };
         if !self.thin.contains(&true) {
             return refined;
@@ -277,7 +277,22 @@ impl<'a> Shared<'a> {
             })
             .collect();
         let most = MOST_FOR_THIN.max(GROWTH_FOR_THIN * areas.len());
-        let (targets, capped) = thin_walls::affordable(&areas, &targets, &wanted, most as f64);
+        let targets = thin_walls::affordable(&areas, &targets, &wanted, most as f64);
+        let too_thin = (self
+            .owned(&refined.parent)
+            .iter()
+            .zip(&self.thin)
+            .enumerate())
+        .filter(|(_, (own, thin))| {
+            let area: f64 = own.iter().map(|&t| areas[t]).sum();
+            let flat: f64 = (own.iter())
+                .filter(|&&t| mesh_improve::SPLIT_FACTOR * targets[t] > FLAT_AT * thickness[t])
+                .map(|&t| areas[t])
+                .sum();
+            **thin && flat > MOSTLY_FLAT * area
+        })
+        .map(|(s, _)| s)
+        .collect();
         let labels: Vec<usize> = refined.parent.iter().map(|&p| self.labels[p]).collect();
         let (vertices, triangles, parent) =
             refine_boundary(&refined.vertices, &refined.triangles, &targets, &labels);
@@ -285,7 +300,7 @@ impl<'a> Shared<'a> {
             vertices,
             triangles,
             parent: parent.into_iter().map(|p| refined.parent[p]).collect(),
-            capped,
+            too_thin,
         }
     }
 
@@ -338,7 +353,7 @@ impl<'a> Shared<'a> {
             parent: (conforming.parent.into_iter())
                 .map(|p| from.parent[p])
                 .collect(),
-            capped: base.capped,
+            too_thin: base.too_thin.clone(),
         };
         self.conformed = Some((base, conform, refined.clone()));
         Some(refined)
@@ -482,6 +497,13 @@ impl<'a> Shared<'a> {
 /// The longest edge in a thin wall, in thicknesses of it. The least dihedral angle of a tet that
 /// spans the wall goes down as this goes up: few are under 10 degrees at 6, and many at 10.
 pub const EDGE_TO_THICKNESS: f64 = 6.0;
+
+/// Most tets are flat in a wall whose edges are more than this many times its thickness.
+const FLAT_AT: f64 = 10.0;
+
+/// The share of a solid's surface that has to be on such walls for it to be reported. One that
+/// tapers to a sharp edge has a little.
+const MOSTLY_FLAT: f64 = 0.1;
 
 /// The shortest target edge length a thin wall is given, as a share of the solid's.
 const LEAST_IN_THIN: f64 = 0.1;
@@ -732,6 +754,7 @@ pub fn mesh_solids_capped(
             let left = (to_mesh.iter().zip(&shared.thin)).filter(|(_, kept)| !**kept);
             best = Some(SolidsOutput {
                 thin_as_is: left.map(|(m, _)| m.0).collect(),
+                too_thin: refined.too_thin.iter().map(|&s| to_mesh[s].0).collect(),
                 ..output
             });
         }
@@ -948,7 +971,7 @@ fn assemble(
             conform,
             unmatched: unmatched.len(),
             thin_as_is: Vec::new(),
-            thin_capped: refined.capped,
+            too_thin: Vec::new(),
         },
         parents,
     )
@@ -1109,10 +1132,15 @@ mod tests {
             assert!(flat(&out) < 0.01, "{height}: {}", flat(&out));
             assert!(out.tets[0].len() < most, "{height}: {}", out.tets[0].len());
             assert_eq!((out.unmatched, out.thin_as_is.len()), (0, 0));
-            assert!(!out.thin_capped);
+            assert!(out.too_thin.is_empty());
             let filled = total_volume(&out.vertices, &out.tets[0]);
             assert!((filled - 1600.0 * height).abs() < 1e-9, "{filled}");
         }
+    }
+
+    #[test]
+    fn a_plate_too_thin_for_its_target_is_reported() {
+        assert_eq!(plate([40.0, 40.0, 0.02]).unwrap().too_thin, [0]);
     }
 
     #[test]

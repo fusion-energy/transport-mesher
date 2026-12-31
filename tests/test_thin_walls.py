@@ -102,9 +102,18 @@ def test_a_solid_that_tapers_to_an_edge_is_meshed(height):
 
 
 def test_very_thin_walls_do_not_take_tets_without_end(capsys):
-    """Edges are then as short as there are tets for, and a message says so."""
+    """Edges are then as short as there are tets for, and a warning names the solid."""
     shell = cq.Workplane().sphere(300).cut(cq.Workplane().sphere(299.8))
     tets = _tets(_mesh(shell, target_edge_length=15))
-    assert "Walls are too thin" in capsys.readouterr().out
+    assert "walls of 'part_0' are too thin" in capsys.readouterr().out
     assert len(tets) < 1_200_000
     assert _volume(tets) == pytest.approx(shell.val().Volume(), rel=0.02)
+
+
+def test_a_wall_too_thin_for_the_target_is_reported(capsys):
+    """A plate 200 times thinner than the target, but not a wall with good tets, nor a wedge."""
+    _mesh(cq.Workplane().box(40, 40, 0.02), cq.Workplane(origin=(0, 0, 9)).box(40, 40, 0.4))
+    out = capsys.readouterr().out
+    assert "walls of 'part_0' are too thin" in out and "part_1" not in out
+    _mesh(cq.Workplane("XZ").polyline([(0, 0), (40, 0), (40, 10)]).close().extrude(40))
+    assert "too thin" not in capsys.readouterr().out
