@@ -133,6 +133,9 @@ _MULTI_BODY = [
 # its tets have edges near 1 once the thin parts are meshed well
 # (mesh_improve's vertex insertion): its core comes to 0.72 on average.
 _EDGE_SCALE = {"Nestedtorus": 1.0}
+# The same for one solid of a model. Oktavian's steel shell is 0.2 thick, and edges
+# in a thin wall are made shorter, to at most 6 times its thickness.
+_EDGE_SCALE_OF_SOLID = {("Oktavian", 2): 0.8}
 
 
 def _build_params():
@@ -207,7 +210,9 @@ def test_volume_mesh(class_name, n_solids, n_vols, target):
         mean = np.average(el.reshape(len(tets), -1).mean(axis=1), weights=weight)
         mx = el.max()
 
-        scale = _EDGE_SCALE.get(class_name, target)
+        scale = _EDGE_SCALE_OF_SOLID.get(
+            (class_name, int(sid)), _EDGE_SCALE.get(class_name, target)
+        )
         assert abs(mean - scale) / scale < 0.5, (
             f"{class_name} solid {sid}: mean edge {mean:.3f} vs {scale}"
         )

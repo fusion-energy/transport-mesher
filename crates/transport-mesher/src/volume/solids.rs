@@ -9,6 +9,7 @@
 use super::conform::{ConformStats, SolidTets, boundary_faces, make_conformal};
 use super::dethash::{HashMap, HashSet};
 use super::*;
+use crate::vec3::{cross, dot, sub};
 use std::sync::{Arc, Mutex};
 
 /// A solid, as the triangles bounding it and what fills it.
@@ -23,18 +24,12 @@ pub struct Solid {
 #[derive(Clone, Debug)]
 pub enum Fill {
     /// To be meshed, with this target edge length.
-    ToMesh(f64),
-    /// To be meshed like that, but with shorter edges in thin walls: no longer than about
-    /// `max_edge_to_thickness` times the thickness of the wall, down to a tenth of the target.
     ///
-    /// Tets much longer than the wall they are in is thick are flat. At 4 none of a plain wall's
-    /// has a dihedral angle under 10 degrees. The tets grow with the square of what it takes off
-    /// the edges, so a wall far thinner than the target takes many. A solid that cannot be
-    /// meshed with its edges shorter keeps the target throughout ([`SolidsOutput::thin_as_is`]).
-    ToMeshThin {
-        target: f64,
-        max_edge_to_thickness: f64,
-    },
+    /// Tets much longer than the wall they are in is thick are flat, so edges in a thin wall are
+    /// made shorter than the target: no longer than about [`EDGE_TO_THICKNESS`] times its
+    /// thickness, down to a tenth of the target, and less short where that would take too many
+    /// tets. A solid that cannot be meshed so keeps the target ([`SolidsOutput::thin_as_is`]).
+    ToMesh(f64),
     /// Tets it already has.
     Meshed(Vec<[usize; 4]>),
 }
@@ -56,9 +51,12 @@ pub struct SolidsOutput {
     /// Triangles of the surface that are not a face of the tets of every solid
     /// they bound.
     pub unmatched: usize,
-    /// The solids of [`Fill::ToMeshThin`] whose thin walls were meshed at the target edge length
-    /// after all, as they could not be with shorter edges.
+    /// The solids whose thin walls were meshed at the target edge length, as they could not be
+    /// with shorter edges.
     pub thin_as_is: Vec<usize>,
+    /// Whether edges in thin walls were made less short than they should be, to not take too
+    /// many tets.
+    pub thin_capped: bool,
 }
 
 /// One solid of a [`SolidsOutput`], over vertices of its own.
@@ -140,6 +138,8 @@ struct Refined {
     vertices: Vec<[f64; 3]>,
     triangles: Vec<[usize; 3]>,
     parent: Vec<usize>,
+    /// Whether thin walls would have been split finer but for the triangles it takes.
+    capped: bool,
 }
 
 /// The latest attempt at a solid: the surface it was over, and its mesh or why
@@ -166,9 +166,8 @@ struct Shared<'a> {
     conforming: Vec<bool>,
     /// The share of its target edge length each triangle is split to.
     split: Vec<f64>,
-    /// The longest edge, in thicknesses of the wall it is on, of each solid whose thin walls are
-    /// split finer.
-    thin: Vec<Option<f64>>,
+    /// The solids whose thin walls are split finer.
+    thin: Vec<bool>,
     /// Whether the triangles that did not match have been split finer. Once
     /// is often enough, and more adds more tets than conforming does.
     finer: bool,
@@ -189,7 +188,7 @@ impl<'a> Shared<'a> {
         triangles: &'a [[usize; 3]],
         labels: &'a [usize],
         solids: Vec<(&'a [usize], f64)>,
-        thin: Vec<Option<f64>>,
+        thin: Vec<bool>,
     ) -> Self {
         let mut bounds = vec![Vec::new(); triangles.len()];
         for (s, (own, _)) in solids.iter().enumerate() {
@@ -244,8 +243,9 @@ impl<'a> Shared<'a> {
             vertices,
             triangles,
             parent,
+            capped: false,
         };
-        if self.thin.iter().all(Option::is_none) {
+        if !self.thin.contains(&true) {
             return refined;
         }
         self.split_thin_walls(refined, &targets)
@@ -254,16 +254,30 @@ impl<'a> Shared<'a> {
     /// That surface, split at `targets`, with its edges on thin walls split further. The
     /// thickness is taken from it, as a triangle of the input may span the whole of a solid.
     fn split_thin_walls(&self, refined: Refined, targets: &[f64]) -> Refined {
-        let mut targets: Vec<f64> = refined.parent.iter().map(|&p| targets[p]).collect();
-        for (own, thin) in self.owned(&refined.parent).iter().zip(&self.thin) {
-            let Some(ratio) = thin else { continue };
+        let targets: Vec<f64> = refined.parent.iter().map(|&p| targets[p]).collect();
+        let mut thickness = vec![f64::INFINITY; targets.len()];
+        for (own, _) in (self.owned(&refined.parent).iter().zip(&self.thin)).filter(|(_, t)| **t) {
             let surface: Vec<[usize; 3]> = own.iter().map(|&t| refined.triangles[t]).collect();
-            let thickness = thin_walls::thicknesses(&refined.vertices, &surface);
-            for (&t, h) in own.iter().zip(thickness) {
-                let least = LEAST_IN_THIN * self.finest(refined.parent[t]);
-                targets[t] = targets[t].min((ratio * h / mesh_improve::SPLIT_FACTOR).max(least));
+            let behind = thin_walls::thicknesses(&refined.vertices, &surface);
+            for (&t, h) in own.iter().zip(behind) {
+                thickness[t] = thickness[t].min(h);
             }
         }
+        let wanted: Vec<f64> = (thickness.iter().zip(&refined.parent))
+            .map(|(h, &p)| {
+                (EDGE_TO_THICKNESS * h / mesh_improve::SPLIT_FACTOR)
+                    .max(LEAST_IN_THIN * self.finest(p))
+            })
+            .collect();
+        let areas: Vec<f64> = (refined.triangles.iter())
+            .map(|t| {
+                let [a, b, c] = t.map(|v| refined.vertices[v]);
+                let n = cross(sub(b, a), sub(c, a));
+                dot(n, n).sqrt() / 2.0
+            })
+            .collect();
+        let most = MOST_FOR_THIN.max(GROWTH_FOR_THIN * areas.len());
+        let (targets, capped) = thin_walls::affordable(&areas, &targets, &wanted, most as f64);
         let labels: Vec<usize> = refined.parent.iter().map(|&p| self.labels[p]).collect();
         let (vertices, triangles, parent) =
             refine_boundary(&refined.vertices, &refined.triangles, &targets, &labels);
@@ -271,15 +285,16 @@ impl<'a> Shared<'a> {
             vertices,
             triangles,
             parent: parent.into_iter().map(|p| refined.parent[p]).collect(),
+            capped,
         }
     }
 
     /// Leave the thin walls of every solid at its target edge length, and start again from there.
     /// False if they all are already.
     fn leave_thin_walls(&mut self) -> bool {
-        let any = self.thin.iter().any(Option::is_some);
+        let any = self.thin.contains(&true);
         if any {
-            self.thin.fill(None);
+            self.thin.fill(false);
             self.conforming.fill(false);
             self.split.fill(1.0);
             self.finer = false;
@@ -323,6 +338,7 @@ impl<'a> Shared<'a> {
             parent: (conforming.parent.into_iter())
                 .map(|p| from.parent[p])
                 .collect(),
+            capped: base.capped,
         };
         self.conformed = Some((base, conform, refined.clone()));
         Some(refined)
@@ -397,7 +413,7 @@ impl<'a> Shared<'a> {
                         // walls.
                         if !self.conforming[s] {
                             self.conforming[s] = true;
-                        } else if self.thin[s].take().is_some() {
+                        } else if std::mem::take(&mut self.thin[s]) {
                             self.conforming[s] = false;
                         } else {
                             given_up = true;
@@ -463,8 +479,18 @@ impl<'a> Shared<'a> {
     }
 }
 
+/// The longest edge in a thin wall, in thicknesses of it. The least dihedral angle of a tet that
+/// spans the wall goes down as this goes up: few are under 10 degrees at 6, and many at 10.
+pub const EDGE_TO_THICKNESS: f64 = 6.0;
+
 /// The shortest target edge length a thin wall is given, as a share of the solid's.
 const LEAST_IN_THIN: f64 = 0.1;
+
+/// Triangles that shorter edges in thin walls may bring the surface to, whatever it had.
+const MOST_FOR_THIN: usize = 200_000;
+
+/// How many times the triangles it had they may bring a larger surface to.
+const GROWTH_FOR_THIN: usize = 2;
 
 /// Most triangles of the solids meshed at once, unless one has more by itself. It is what bounds
 /// the memory they take.
@@ -602,7 +628,7 @@ pub(super) fn mesh_one(
     let own: Vec<usize> = (0..triangles.len()).collect();
     let labels = vec![0; triangles.len()];
     let solids = vec![(own.as_slice(), input.target_edge_length)];
-    let mut shared = Shared::new(vertices, triangles, &labels, solids, vec![None]);
+    let mut shared = Shared::new(vertices, triangles, &labels, solids, vec![true]);
     let Some(mut refined) = shared.mesh() else {
         return Err(shared.refused[0]
             .take()
@@ -654,28 +680,12 @@ pub fn mesh_solids_capped(
     solids: &[Solid],
     max_interior_points: usize,
 ) -> std::result::Result<SolidsOutput, (usize, MesherError)> {
-    let mut thin = Vec::new();
-    let mut to_mesh: Vec<(usize, &[usize], f64)> = Vec::new();
-    for (s, solid) in solids.iter().enumerate() {
-        let (target, ratio) = match solid.fill {
-            Fill::ToMesh(target) => (target, None),
-            Fill::ToMeshThin {
-                target,
-                max_edge_to_thickness,
-            } => (target, Some(max_edge_to_thickness)),
-            Fill::Meshed(_) => continue,
-        };
-        if let Some(ratio) = ratio.filter(|r| !(r.is_finite() && *r >= 1.0)) {
-            return Err((
-                s,
-                MesherError::InvalidInput(format!(
-                    "max_edge_to_thickness must be at least 1, got {ratio}"
-                )),
-            ));
-        }
-        thin.push(ratio);
-        to_mesh.push((s, solid.surface.as_slice(), target));
-    }
+    let to_mesh: Vec<(usize, &[usize], f64)> = (solids.iter().enumerate())
+        .filter_map(|(s, solid)| match solid.fill {
+            Fill::ToMesh(target) => Some((s, solid.surface.as_slice(), target)),
+            Fill::Meshed(_) => None,
+        })
+        .collect();
     for &(s, own, target) in &to_mesh {
         let (used, local) = localise(triangles, own);
         let boundary: Vec<[f64; 3]> = used.iter().map(|&v| vertices[v]).collect();
@@ -705,7 +715,7 @@ pub fn mesh_solids_capped(
         triangles,
         &split_labels,
         to_mesh.iter().map(|s| (s.1, s.2)).collect(),
-        thin.clone(),
+        vec![true; to_mesh.len()],
     );
     let mut best: Option<SolidsOutput> = None;
     while let Some(refined) = shared.mesh() {
@@ -719,10 +729,9 @@ pub fn mesh_solids_capped(
         );
         log::info!("    [vol] {} triangles unmatched", output.unmatched);
         if best.as_ref().is_none_or(|b| output.unmatched < b.unmatched) {
-            let left = (to_mesh.iter().zip(&thin).zip(&shared.thin))
-                .filter(|((_, asked), kept)| asked.is_some() && kept.is_none());
+            let left = (to_mesh.iter().zip(&shared.thin)).filter(|(_, kept)| !**kept);
             best = Some(SolidsOutput {
-                thin_as_is: left.map(|((m, _), _)| m.0).collect(),
+                thin_as_is: left.map(|(m, _)| m.0).collect(),
                 ..output
             });
         }
@@ -748,7 +757,7 @@ pub fn mesh_solids_capped(
             &refined.triangles,
             &own_labels,
             solid,
-            vec![None],
+            vec![false],
         );
         if alone.mesh().is_none() {
             return Err((
@@ -760,12 +769,8 @@ pub fn mesh_solids_capped(
     }
     let meshes: Vec<&Mesh> = meshes.iter().collect();
     let output = assemble(&refined, triangles, labels, &whole, solids, &meshes).0;
-    let left = to_mesh
-        .iter()
-        .zip(&thin)
-        .filter(|(_, asked)| asked.is_some());
     Ok(SolidsOutput {
-        thin_as_is: left.map(|(m, _)| m.0).collect(),
+        thin_as_is: to_mesh.iter().map(|m| m.0).collect(),
         ..output
     })
 }
@@ -831,7 +836,7 @@ fn assemble(
     for solid in solids {
         tets.push(match &solid.fill {
             Fill::Meshed(tets) => tets.clone(),
-            Fill::ToMesh(_) | Fill::ToMeshThin { .. } => {
+            Fill::ToMesh(_) => {
                 let mesh = meshes.next().expect("one mesh for each solid to mesh");
                 let index: Vec<usize> = mesh
                     .points
@@ -943,6 +948,7 @@ fn assemble(
             conform,
             unmatched: unmatched.len(),
             thin_as_is: Vec::new(),
+            thin_capped: refined.capped,
         },
         parents,
     )
@@ -1057,10 +1063,7 @@ mod tests {
     }
 
     /// A plate of `size` from the origin as one solid, its surface a label a side, at a target of 4.
-    fn plate(
-        size: [f64; 3],
-        fill: Fill,
-    ) -> std::result::Result<SolidsOutput, (usize, MesherError)> {
+    fn plate(size: [f64; 3]) -> std::result::Result<SolidsOutput, (usize, MesherError)> {
         let v: Vec<[f64; 3]> = (0..8)
             .map(|i| [i & 1, i >> 1 & 1, i >> 2].map(|x| x as f64))
             .map(|p| std::array::from_fn(|k| p[k] * size[k]))
@@ -1078,14 +1081,15 @@ mod tests {
             .collect();
         let labels: Vec<usize> = (0..12).map(|t| t / 2).collect();
         let surface = (0..12).collect();
-        mesh_solids(&v, &t, &labels, &[Solid { surface, fill }])
-    }
-
-    fn thin(max_edge_to_thickness: f64) -> Fill {
-        Fill::ToMeshThin {
-            target: 4.0,
-            max_edge_to_thickness,
-        }
+        mesh_solids(
+            &v,
+            &t,
+            &labels,
+            &[Solid {
+                surface,
+                fill: Fill::ToMesh(4.0),
+            }],
+        )
     }
 
     /// The share of tets with a dihedral angle under 10 degrees.
@@ -1099,34 +1103,22 @@ mod tests {
     }
 
     #[test]
-    fn shorter_edges_leave_no_flat_tets_in_a_thin_plate() {
-        let size = [40.0, 40.0, 0.4];
-        let plain = plate(size, Fill::ToMesh(4.0)).unwrap();
-        let finer = plate(size, thin(4.0)).unwrap();
-        assert!(flat(&plain) > 0.3, "{}", flat(&plain));
-        assert!(flat(&finer) < 0.01, "{}", flat(&finer));
-        assert_eq!((finer.unmatched, finer.thin_as_is.len()), (0, 0));
-        let filled = total_volume(&finer.vertices, &finer.tets[0]);
-        assert!((filled - 640.0).abs() < 1e-9, "{filled}");
-    }
-
-    #[test]
-    fn a_thick_plate_is_meshed_the_same_with_shorter_edges_in_thin_walls() {
-        let size = [40.0, 40.0, 4.0];
-        let (plain, finer) = (plate(size, Fill::ToMesh(4.0)), plate(size, thin(4.0)));
-        let (plain, finer) = (plain.unwrap(), finer.unwrap());
-        assert_eq!((plain.vertices, plain.tets), (finer.vertices, finer.tets));
-    }
-
-    #[test]
-    fn edges_shorter_than_a_wall_is_thick_are_refused() {
-        for ratio in [0.5, 0.0, -1.0, f64::NAN, f64::INFINITY] {
-            let (s, e) = plate([40.0, 40.0, 0.4], thin(ratio)).unwrap_err();
-            assert!(
-                s == 0 && e.to_string().contains("max_edge_to_thickness"),
-                "{e}"
-            );
+    fn a_thin_plate_has_no_flat_tets() {
+        for (height, most) in [(0.4, 10_000), (0.1, 100_000)] {
+            let out = plate([40.0, 40.0, height]).unwrap();
+            assert!(flat(&out) < 0.01, "{height}: {}", flat(&out));
+            assert!(out.tets[0].len() < most, "{height}: {}", out.tets[0].len());
+            assert_eq!((out.unmatched, out.thin_as_is.len()), (0, 0));
+            assert!(!out.thin_capped);
+            let filled = total_volume(&out.vertices, &out.tets[0]);
+            assert!((filled - 1600.0 * height).abs() < 1e-9, "{filled}");
         }
+    }
+
+    #[test]
+    fn a_thick_plate_keeps_its_target_edge_length() {
+        let out = plate([40.0, 40.0, 4.0]).unwrap();
+        assert!(out.triangles.len() < 1000, "{}", out.triangles.len());
     }
 
     /// An error is about the solid that caused it.

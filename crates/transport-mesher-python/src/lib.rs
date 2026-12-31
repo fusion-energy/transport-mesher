@@ -408,8 +408,7 @@ type SolidDicts<'py> = BTreeMap<usize, Bound<'py, PyDict>>;
 ///
 /// `labels` gives each triangle's surface, and `solids` maps the id of each
 /// solid to the indices of the triangles bounding it and its target edge
-/// length. Those in `max_edge_to_thickness` have shorter edges in thin walls: no
-/// longer than about that many times the thickness of the wall.
+/// length, which is made shorter in walls much thinner than it.
 ///
 /// Returns `(meshes, surface, unmatched)`: a dict for each solid id, with its `vertices`
 /// (those of its boundary first), `tetrahedra`, `boundary_vertices` and
@@ -418,15 +417,15 @@ type SolidDicts<'py> = BTreeMap<usize, Bound<'py, PyDict>>;
 /// is part of; and the number of surface triangles that are not a face of the
 /// tets of every solid they bound. The dict of the surface also has `thin_as_is`:
 /// the ids of the solids that could not be meshed with shorter edges in their
-/// thin walls, and so were without.
+/// thin walls, and so have the target there too; and `thin_capped`: whether edges
+/// there were made less short than they should be, to not take too many tets.
 #[pyfunction]
 #[pyo3(signature = (
     vertices,
     triangles,
     labels,
     solids,
-    max_interior_points = volume::DEFAULT_MAX_INTERIOR_POINTS,
-    max_edge_to_thickness = BTreeMap::new()
+    max_interior_points = volume::DEFAULT_MAX_INTERIOR_POINTS
 ))]
 fn mesh_solids<'py>(
     py: Python<'py>,
@@ -435,7 +434,6 @@ fn mesh_solids<'py>(
     labels: Vec<usize>,
     solids: BTreeMap<usize, (Vec<usize>, f64)>,
     max_interior_points: usize,
-    max_edge_to_thickness: BTreeMap<usize, f64>,
 ) -> PyResult<(SolidDicts<'py>, Bound<'py, PyDict>, usize)> {
     use rayon::prelude::*;
     let invalid = PyValueError::new_err::<String>;
@@ -459,13 +457,7 @@ fn mesh_solids<'py>(
     let (ids, solids): (Vec<usize>, Vec<Solid>) = solids
         .into_iter()
         .map(|(id, (surface, target))| {
-            let fill = match max_edge_to_thickness.get(&id) {
-                None => Fill::ToMesh(target),
-                Some(&max_edge_to_thickness) => Fill::ToMeshThin {
-                    target,
-                    max_edge_to_thickness,
-                },
-            };
+            let fill = Fill::ToMesh(target);
             (id, Solid { surface, fill })
         })
         .unzip();
@@ -524,6 +516,7 @@ fn mesh_solids<'py>(
     surface.set_item("parents", &output.parent)?;
     let thin_as_is: Vec<usize> = output.thin_as_is.iter().map(|&s| ids[s]).collect();
     surface.set_item("thin_as_is", thin_as_is)?;
+    surface.set_item("thin_capped", output.thin_capped)?;
     Ok((meshes, surface, output.unmatched))
 }
 

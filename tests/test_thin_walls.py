@@ -1,10 +1,10 @@
-"""``max_edge_to_thickness``: no flat tetrahedra in walls much thinner than the edge length."""
+"""No flat tetrahedra in walls much thinner than the edge length."""
 import numpy as np
 import pytest
 
 cq = pytest.importorskip("cadquery")
 
-from transport_mesher.cad import SolidConfig, mesh_assembly  # noqa: E402
+from transport_mesher.cad import mesh_assembly  # noqa: E402
 
 TARGET = 4.0
 
@@ -64,28 +64,23 @@ SHAPES = {
 
 @pytest.mark.parametrize("name", SHAPES)
 def test_a_thin_wall_has_no_flat_tets(name):
-    plain = _tets(_mesh(SHAPES[name]))
-    finer = _tets(_mesh(SHAPES[name], max_edge_to_thickness=4))
-    assert _flat(plain) > 0.25
-    assert _flat(finer) < 0.01
-    assert _volume(finer) == pytest.approx(SHAPES[name].val().Volume(), rel=1e-6)
+    """Left at the target edge length, a third to a half of them are flat."""
+    tets = _tets(_mesh(SHAPES[name]))
+    assert _flat(tets) < 0.01
+    assert len(tets) < 40_000
+    assert _volume(tets) == pytest.approx(SHAPES[name].val().Volume(), rel=1e-6)
 
 
-def test_a_thick_solid_is_meshed_the_same():
-    box = cq.Workplane().box(20, 20, 20)
-    plain, finer = _mesh(box), _mesh(box, max_edge_to_thickness=4)
-    assert np.array_equal(_tets(plain), _tets(finer))
+def test_a_thick_solid_keeps_the_target_edge_length():
+    assert len(_tets(_mesh(cq.Workplane().box(20, 20, 20)))) < 3000
 
 
 def test_a_thin_solid_and_a_thick_one_still_meet(capsys):
-    """The thick solid takes the shorter edges of the wall on it, and keeps its own elsewhere."""
+    """The thick solid takes the shorter edges of the wall on it."""
     block = cq.Workplane().box(20, 20, 20)
     coat = cq.Workplane(origin=(0, 0, 10.2)).box(20, 20, 0.4)
-    result = _mesh(block, coat, solid_config=[
-        SolidConfig("part_0", tolerance=0.05, target_edge_length=TARGET),
-        SolidConfig("part_1", tolerance=0.05, target_edge_length=TARGET, max_edge_to_thickness=4),
-    ], material_tags=None, tet_volumes=None)
-    assert "WARNING" not in capsys.readouterr().out
+    result = _mesh(block, coat)
+    assert "could not be meshed" not in capsys.readouterr().out
     faces = []
     for solid in (1, 2):
         data = result["tet_data"][solid]
@@ -99,16 +94,17 @@ def test_a_thin_solid_and_a_thick_one_still_meet(capsys):
     assert _flat(_tets(result, 1)) < 0.01 and _flat(_tets(result, 2)) < 0.01
 
 
-@pytest.mark.parametrize("height", [10, 4, 1])
-@pytest.mark.parametrize("ratio", [3, 4, 5, 8])
-def test_a_solid_that_tapers_to_an_edge_is_meshed(height, ratio):
-    """No wall is thin enough to stop a solid being meshed that is without this option."""
+@pytest.mark.parametrize("height", [10, 4, 1, 0.2])
+def test_a_solid_that_tapers_to_an_edge_is_meshed(height):
+    """Its wall is as thin as can be there, which must not stop it being meshed."""
     wedge = cq.Workplane("XZ").polyline([(0, 0), (40, 0), (40, height)]).close().extrude(40)
-    tets = _tets(_mesh(wedge, max_edge_to_thickness=ratio))
-    assert _volume(tets) == pytest.approx(wedge.val().Volume(), rel=1e-6)
+    assert _volume(_tets(_mesh(wedge))) == pytest.approx(wedge.val().Volume(), rel=1e-6)
 
 
-@pytest.mark.parametrize("ratio", [0, 0.5, -1, float("nan")])
-def test_edges_shorter_than_the_wall_is_thick_are_refused(ratio):
-    with pytest.raises(ValueError, match="max_edge_to_thickness"):
-        _mesh(SHAPES["plate"], max_edge_to_thickness=ratio)
+def test_very_thin_walls_do_not_take_tets_without_end(capsys):
+    """Edges are then as short as there are tets for, and a message says so."""
+    shell = cq.Workplane().sphere(300).cut(cq.Workplane().sphere(299.8))
+    tets = _tets(_mesh(shell, target_edge_length=15))
+    assert "Walls are too thin" in capsys.readouterr().out
+    assert len(tets) < 1_200_000
+    assert _volume(tets) == pytest.approx(shell.val().Volume(), rel=0.02)
