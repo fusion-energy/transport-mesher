@@ -40,7 +40,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install maturin
-      - run: maturin build --release -m crates/transport-mesher-python/Cargo.toml
+      # --sdist builds the wheel from the sdist, to check that it is complete.
+      - run: maturin build --release --sdist -m crates/transport-mesher-python/Cargo.toml
       - run: pip install target/wheels/*.whl
       - run: python -c "import transport_mesher; print('transport_mesher imported successfully')"
       - name: Install test dependencies
