@@ -58,10 +58,8 @@ result["material_tags"]               # ["fuel", "water"]
 result["tet_data"][1]["tetrahedra"]   # [[a, b, c, d], ...] of solid 1
 ```
 
-In a wall much thinner than `target_edge_length` the tetrahedra are flat. With
-`max_edge_to_thickness=4`, to `mesh_assembly` or a `SolidConfig`, no edge there is
-longer than about four times the thickness of the wall. That takes more
-tetrahedra, so it is off unless asked for.
+In walls much thinner than `target_edge_length` the edges are made shorter, as the
+tetrahedra would be flat otherwise.
 
 `transport_mesher.cad.mesh_step` does the same for a STEP file, given its path or
 its bytes, with every length in centimetres unless `length_unit` says otherwise.

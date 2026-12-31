@@ -50,21 +50,14 @@ class SolidConfig:
     target_edge_length : float or None
         If set, the solid is filled with tetrahedra of about this edge length,
         and no edge of its surface is made longer than it.
-    max_edge_to_thickness : float or None
-        Shorter tetrahedra in thin walls: no edge longer than about this many
-        times the thickness of the wall it is on, down to a tenth of
-        ``target_edge_length``. Tetrahedra much longer than their wall is thick
-        are flat; at 4, few or none are. It takes more of them, about 16 times as
-        many where it makes edges 4 times shorter. A solid that cannot be meshed
-        so is meshed without, with a warning. None leaves every edge at
-        ``target_edge_length``.
+        They are made smaller in walls much thinner than it, where they would be
+        flat otherwise.
     """
 
     name: str
     tolerance: float = _DEFAULT_TOLERANCE
     angular_tolerance: float = _DEFAULT_ANGULAR_TOLERANCE
     target_edge_length: float | None = None
-    max_edge_to_thickness: float | None = None
 
 
 def _leaf(name):
@@ -112,7 +105,7 @@ def _imprint_mode(imprint):
 
 
 def _configs(names, material_tags, solid_config, tolerance, angular_tolerance,
-             tet_volumes, target_edge_length, max_edge_to_thickness):
+             tet_volumes, target_edge_length):
     """One :class:`SolidConfig` per solid, named by its material tag."""
     if solid_config is None:
         if material_tags is None:
@@ -126,8 +119,7 @@ def _configs(names, material_tags, solid_config, tolerance, angular_tolerance,
             raise ValueError(f"tet_volumes {unknown} are not material tags")
         return [
             SolidConfig(tag, tolerance, angular_tolerance,
-                        target_edge_length if tag in filled else None,
-                        max_edge_to_thickness if tag in filled else None)
+                        target_edge_length if tag in filled else None)
             for tag in tags
         ]
     leaves = [_leaf(name) for name in names]
@@ -197,14 +189,13 @@ def _mesh_model(model, names, configs, check, max_interior_points, imprinted=Tru
     if to_fill:
         tet_data, surface, unmatched = mesh_solids(
             vertices, triangles, labels, to_fill, max_interior_points=max_interior_points,
-            max_edge_to_thickness={
-                solid: configs[solid - 1].max_edge_to_thickness for solid in to_fill
-                if configs[solid - 1].max_edge_to_thickness is not None
-            },
         )
         for solid in surface["thin_as_is"]:
-            print(f"  WARNING: solid {tags[solid - 1]!r} could not be meshed with shorter edges in "
-                  "its thin walls, so max_edge_to_thickness was not used for it")
+            print(f"  Solid {tags[solid - 1]!r} could not be meshed with shorter edges in its thin "
+                  "walls, so tets there may be flat")
+        if surface["thin_capped"]:
+            print("  Walls are too thin for target_edge_length to all have edges short enough "
+                  "without too many tets, so some there may be flat")
         if unmatched:
             print(f"  WARNING: {unmatched} surface triangle(s) between solids are not a face "
                   "of the tets on both sides")
@@ -323,7 +314,6 @@ def mesh_step(
     imprint_threads="all",
     mesh_threads="all",
     max_interior_points: int = _MAX_INTERIOR_POINTS,
-    max_edge_to_thickness: float | None = None,
     length_unit: str = "cm",
     contact_tolerance: float | None = None,
 ) -> dict:
@@ -349,7 +339,7 @@ def mesh_step(
         angular_tolerance=angular_tolerance, tet_volumes=tet_volumes,
         target_edge_length=target_edge_length, imprint=imprint, solid_config=solid_config,
         check=check, imprint_threads=imprint_threads, mesh_threads=mesh_threads,
-        max_interior_points=max_interior_points, max_edge_to_thickness=max_edge_to_thickness,
+        max_interior_points=max_interior_points,
     )
 
 
@@ -367,7 +357,6 @@ def mesh_assembly(
     imprint_threads="all",
     mesh_threads="all",
     max_interior_points: int = _MAX_INTERIOR_POINTS,
-    max_edge_to_thickness: float | None = None,
     contact_tolerance: float | None = None,
 ) -> dict:
     """Mesh a CadQuery assembly into a watertight surface for DAGMC.
@@ -390,7 +379,8 @@ def mesh_assembly(
     tet_volumes : list[str] or None
         Material tags of the solids to fill with tetrahedra.
     target_edge_length : float or None
-        Edge length of those tetrahedra.
+        Edge length of those tetrahedra. It is made shorter in walls much
+        thinner than it, where they would be flat otherwise.
     imprint : {"partial", "full", None, False}
         ``"partial"`` makes solids share the faces where they touch, ``"full"``
         only the faces that coincide whole. ``None`` imprints as ``"partial"``
@@ -413,14 +403,6 @@ def mesh_assembly(
         touching. None takes twice the largest deflection.
     max_interior_points : int, keyword-only
         The most interior points a solid's tet mesh may be estimated to need.
-    max_edge_to_thickness : float or None, keyword-only
-        Shorter tetrahedra in thin walls: no edge longer than about this many
-        times the thickness of the wall it is on, down to a tenth of
-        ``target_edge_length``. Tetrahedra much longer than their wall is thick
-        are flat; at 4, few or none are. It takes more of them, about 16 times as
-        many where it makes edges 4 times shorter. A solid that cannot be meshed
-        so is meshed without, with a warning. None leaves every edge at
-        ``target_edge_length``.
 
     Returns
     -------
@@ -443,7 +425,7 @@ def mesh_assembly(
         angular_tolerance=angular_tolerance, tet_volumes=tet_volumes,
         target_edge_length=target_edge_length, imprint=imprint, solid_config=solid_config,
         check=check, imprint_threads=imprint_threads, mesh_threads=mesh_threads,
-        max_interior_points=max_interior_points, max_edge_to_thickness=max_edge_to_thickness,
+        max_interior_points=max_interior_points,
     )
 
 
