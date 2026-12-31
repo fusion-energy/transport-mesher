@@ -2,7 +2,7 @@
 ///
 /// Used by the volume mesher's inside test and BCC point generation to
 /// accelerate inside/outside testing from O(n) to O(log n) per query.
-use crate::vec3::dot;
+use crate::vec3::{cross, dot, sub};
 use smallvec::SmallVec;
 
 const LEAF_SIZE: usize = 8;
@@ -223,6 +223,32 @@ impl TriangleBvh {
             }
         }
         count
+    }
+
+    /// How far along `dir` each triangle a ray meets is, in lengths of `dir`, in no order.
+    pub fn ray_distances(&self, origin: &[f64; 3], dir: &[f64; 3]) -> SmallVec<[f64; 8]> {
+        let inv_dir = dir.map(|x| 1.0 / x);
+        let mut found = SmallVec::new();
+        let mut stack = SmallVec::<[usize; 64]>::new();
+        stack.push(0);
+        while let Some(ni) = stack.pop() {
+            if !self.nodes[ni].aabb().ray_intersects(origin, &inv_dir) {
+                continue;
+            }
+            match &self.nodes[ni] {
+                BvhNode::Leaf { start, count, .. } => {
+                    let met = self.tris[*start..*start + *count]
+                        .iter()
+                        .filter(|tri| ray_triangle_intersect(origin, dir, tri));
+                    found.extend(met.map(|[a, b, c]| {
+                        let n = cross(sub(*b, *a), sub(*c, *a));
+                        dot(n, sub(*a, *origin)) / dot(n, *dir)
+                    }));
+                }
+                BvhNode::Internal { left, right, .. } => stack.extend([*left, *right]),
+            }
+        }
+        found
     }
 
     /// Test if a point is inside a closed mesh.
