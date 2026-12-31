@@ -3,4 +3,6 @@ members = ["crates/*"]
 resolver = "2"
 
 [workspace.package]
-version = "0.8.1"
+# Not bumped by hand. A release's tag sets the version: the publish workflow writes it here before
+# it builds (scripts/set_version.py). This is what a build of anything else reports.
+version = "0.0.0-dev0"
