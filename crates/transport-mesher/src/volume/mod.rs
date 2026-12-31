@@ -13,6 +13,7 @@ pub mod optimize;
 mod point_storage;
 mod slivers;
 pub mod solids;
+mod thin_walls;
 
 use self::dethash::{HashMap, HashSet};
 use rayon::prelude::*;
