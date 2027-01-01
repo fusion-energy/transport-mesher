@@ -1,10 +1,10 @@
-//! CAD meshing: springrep reads the geometry, transport-mesher meshes it.
+//! CAD meshing, with the `cad` feature: springrep reads the geometry, this crate meshes it.
 //!
 //! springrep, a CAD kernel written in Rust, reads a STEP file, imprints its solids so that
 //! touching solids share their contact faces, evaluates its curves and surfaces, and measures
 //! areas and volumes exactly. None of its mesher is used: every edge is sampled by
-//! [`transport_mesher::curves::sample_curve`], once for all the faces on it, and every face
-//! triangulated by [`transport_mesher::mesher::mesh_faces_parallel`] in its parameter plane, so the
+//! [`crate::curves::sample_curve`], once for all the faces on it, and every face
+//! triangulated by [`crate::mesher::mesh_faces_parallel`] in its parameter plane, so the
 //! mesh is watertight and touching solids conformal. The mesh is then checked against the exact
 //! CAD.
 //!
@@ -24,12 +24,12 @@ mod touch;
 
 use std::collections::{BTreeSet, HashMap};
 
+use crate::self_intersection::find_self_intersections;
 use rayon::prelude::*;
 use springrep::geom::Surface;
 use springrep::math::Vec3;
 use springrep::topo::Brep;
 use springrep::{boolean, measure, step};
-use transport_mesher::self_intersection::find_self_intersections;
 
 use surface::SurfaceMesh;
 use touch::faces_nearly_touch;
@@ -179,7 +179,7 @@ impl CadModel {
             .map(|b| boolean::solids_of(&import.brep, &[b.solid]))
             .collect();
         drop(import);
-        transport_mesher::memory::release_freed_memory();
+        crate::memory::release_freed_memory();
         let glue = match imprint {
             Imprint::None => None,
             Imprint::Partial => Some(boolean::Glue::Partial),
@@ -205,7 +205,7 @@ impl CadModel {
                 .map_err(springrep_error)?;
                 drop(refs);
                 drop(parts);
-                transport_mesher::memory::release_freed_memory();
+                crate::memory::release_freed_memory();
                 (imprinted.parts, imprinted.contacts)
             }
             _ => (parts, Vec::new()),

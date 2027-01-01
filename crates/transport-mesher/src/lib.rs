@@ -4,8 +4,10 @@
 //! The tets fill their surface exactly, share faces where solids touch, and are
 //! all positively oriented.
 //!
-//! The crate depends on no CAD kernel. Curves come in as functions and faces as
-//! points in their parameter plane, so any source of geometry can drive it.
+//! By default the crate depends on no CAD kernel. Curves come in as functions and
+//! faces as points in their parameter plane, so any source of geometry can drive it.
+//! The `cad` feature adds the `cad` module, which reads STEP files with springrep, a
+//! CAD kernel written in Rust, and meshes their solids.
 //!
 //! - [`curves::sample_curve`] picks the points of an edge, once for all the faces
 //!   on it.
@@ -44,6 +46,8 @@
 #[cfg(test)]
 extern crate self as transport_mesher;
 
+#[cfg(feature = "cad")]
+pub mod cad;
 pub mod cdt;
 pub mod curves;
 pub mod error;

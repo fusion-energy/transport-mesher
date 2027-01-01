@@ -2,11 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::face_volumes::{FaceVolumeMesh, FaceVolumeStats};
 use rayon::prelude::*;
 use springrep::geom::{Curve, Surface};
 use springrep::math::Vec3;
 use springrep::measure;
-use transport_mesher::face_volumes::{FaceVolumeMesh, FaceVolumeStats};
 
 use super::check::{normal_at, parametric_normal};
 use super::even::curved_both_ways;
@@ -72,7 +72,7 @@ impl CadModel {
         let solids = solid_triangles(mesh, solid_faces);
         let contact = CONTACT_DEPTH * self.size();
         let overlaps = |vertices: &[[f64; 3]]| {
-            transport_mesher::overlap::find_solid_overlaps(vertices, &solids, &[], contact)
+            crate::overlap::find_solid_overlaps(vertices, &solids, &[], contact)
         };
         let mut before: Option<HashMap<(usize, usize), f64>> = None;
         let mut held = BTreeSet::new();
@@ -121,13 +121,10 @@ impl CadModel {
                     })
                     .collect();
                 let reach = inside_a_curved_face(topo, mesh, face_tol);
-                let moves = transport_mesher::overlap::step_back(
-                    &mesh.vertices,
-                    &solids,
-                    &pairs,
-                    contact,
-                    |v| reach[v] > 0.0,
-                );
+                let moves =
+                    crate::overlap::step_back(&mesh.vertices, &solids, &pairs, contact, |v| {
+                        reach[v] > 0.0
+                    });
                 for (v, by) in moves {
                     let to: [f64; 3] = std::array::from_fn(|k| mesh.vertices[v][k] + by[k]);
                     let away: [f64; 3] = std::array::from_fn(|k| to[k] - surface[v][k]);
