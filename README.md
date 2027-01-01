@@ -26,8 +26,8 @@ others.
   and also builds for WebAssembly and runs in [Pyodide](https://pyodide.org).
 - **Nothing else to install.** The Python package reads STEP files with
   springrep, a Rust CAD kernel compiled into it, and takes CadQuery assemblies if
-  you have CadQuery. The crate has no CAD kernel: it takes curves, surfaces or
-  points.
+  you have CadQuery. In the Rust crate springrep is optional: without it, the
+  crate takes curves, surfaces or points.
 
 ## Python
 
@@ -70,12 +70,14 @@ first three to `cad_to_dagmc.vertices_to_h5m`, as the scripts in
 ## Rust
 
 ```bash
-cargo add transport-mesher
+cargo add transport-mesher                 # the mesher alone
+cargo add transport-mesher --features cad  # and the STEP reader
 ```
 
 The [crate's documentation](https://docs.rs/transport-mesher) lists its entry
 points: `mesher` for faces, `volume` for tets, `overlap` and `self_intersection`
-for checking surfaces. Progress goes to the `log` crate.
+for checking surfaces. The `cad` feature adds `cad`, which reads, imprints and
+meshes STEP files with springrep. Progress goes to the `log` crate.
 
 ## Threads and imprinting
 

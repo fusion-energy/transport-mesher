@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use crate::remesh::remesh_face;
+use crate::size_field::SizeField;
 use springrep::geom::Surface;
-use transport_mesher::remesh::remesh_face;
-use transport_mesher::size_field::SizeField;
 
 use super::check::cross_sq;
 use super::{MIN_TRI_CROSS_SQ, ROW_SPACING};

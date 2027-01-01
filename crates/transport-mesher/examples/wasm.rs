@@ -1,17 +1,17 @@
 //! Meshes a STEP file in a WebAssembly module that needs nothing from its host.
 //!
-//! `tests/wasm/plain.mjs` runs it in Node, to show that the crates work on
+//! `tests/wasm/plain.mjs` runs it in Node, to show that the crate works on
 //! `wasm32-unknown-unknown`, which has neither threads nor a clock:
 //!
 //! ```bash
-//! cargo build --release --target wasm32-unknown-unknown -p transport-mesher-cad --example wasm
+//! cargo build --release --target wasm32-unknown-unknown -p transport-mesher --features cad --example wasm
 //! ```
 
 use std::sync::{Mutex, PoisonError};
 
+use transport_mesher::cad::{CadModel, Imprint, MeshOptions};
 use transport_mesher::volume::solids::{Fill, Solid, mesh_solids};
 use transport_mesher::volumes::{surface_enclosed_volume, tet_mesh_volume};
-use transport_mesher_cad::{CadModel, Imprint, MeshOptions};
 
 /// What went wrong, for the host to read once `mesh` has failed or trapped.
 static MESSAGE: Mutex<String> = Mutex::new(String::new());

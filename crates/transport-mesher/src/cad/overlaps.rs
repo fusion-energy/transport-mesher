@@ -112,12 +112,7 @@ impl CadModel {
         solids: &[(usize, Vec<[usize; 3]>)],
         contact_tolerance: f64,
     ) -> Vec<(u32, u32)> {
-        let samples = transport_mesher::overlap::contact_samples(
-            &mesh.vertices,
-            solids,
-            contact_tolerance,
-            8,
-        );
+        let samples = crate::overlap::contact_samples(&mesh.vertices, solids, contact_tolerance, 8);
         let eps = 1e-3 * contact_tolerance;
         let mut separated: Vec<(u32, u32)> = samples
             .par_iter()
@@ -171,7 +166,7 @@ impl CadModel {
         let boxes = self.boxes();
         let contact = CONTACT_DEPTH * self.size();
         let mut suspects: BTreeMap<(usize, usize), f64> =
-            transport_mesher::overlap::find_solid_overlaps(&mesh.vertices, solids, &[], contact)
+            crate::overlap::find_solid_overlaps(&mesh.vertices, solids, &[], contact)
                 .into_iter()
                 .map(|o| {
                     let pair = (o.solid_a.min(o.solid_b), o.solid_a.max(o.solid_b));

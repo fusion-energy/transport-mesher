@@ -1,9 +1,9 @@
-//! The Python class over [`transport_mesher_cad`].
+//! The Python class over [`transport_mesher_core::cad`].
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
-use transport_mesher_cad::{self as cad, Imprint, MeshOptions, SharedRegion};
+use transport_mesher_core::cad::{self, Imprint, MeshOptions, SharedRegion};
 
 use super::on_scoped_pool;
 

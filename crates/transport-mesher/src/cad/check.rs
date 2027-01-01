@@ -2,11 +2,11 @@
 
 use std::collections::HashMap;
 
+use crate::self_intersection::SelfIntersection;
 use rayon::prelude::*;
 use springrep::geom::Surface;
 use springrep::math::Vec3;
 use springrep::measure;
-use transport_mesher::self_intersection::SelfIntersection;
 
 use super::surface::SurfaceMesh;
 use super::topology::Topology;
@@ -172,7 +172,7 @@ impl CadModel {
     /// two faces have been meshed through each other.
     pub(super) fn describe_crossings(
         &self,
-        crossings: transport_mesher::Result<Vec<SelfIntersection>>,
+        crossings: crate::Result<Vec<SelfIntersection>>,
         ang: &[f64],
     ) -> Vec<String> {
         let found = match crossings {

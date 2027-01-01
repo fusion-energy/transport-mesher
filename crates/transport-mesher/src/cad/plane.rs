@@ -2,9 +2,9 @@
 
 use std::collections::BTreeSet;
 
+use crate::mesher::EdgeInput;
 use springrep::geom::Surface;
 use springrep::math::Vec3;
-use transport_mesher::mesher::EdgeInput;
 
 use super::WELD_REL_TOL;
 

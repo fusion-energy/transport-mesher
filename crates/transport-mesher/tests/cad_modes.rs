@@ -3,7 +3,7 @@
 use springrep::math::{Frame, Transform, Vec3};
 use springrep::primitive::block;
 use springrep::step::{Instance, Part, write_assembly};
-use transport_mesher_cad::{CadModel, Imprint, MeshOptions, Meshed};
+use transport_mesher::cad::{CadModel, Imprint, MeshOptions, Meshed};
 
 /// A STEP file of blocks, each a name, its corner and its size.
 fn blocks(blocks: &[(&str, [f64; 3], [f64; 3])]) -> Vec<u8> {

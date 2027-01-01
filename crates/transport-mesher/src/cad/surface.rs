@@ -2,15 +2,15 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use crate::curves::sample_curve;
+use crate::flip::flip_to_delaunay;
+use crate::mesher::{EdgeInput, FaceInput, MeshMode, mesh_faces_parallel};
+use crate::weld::weld_vertices;
 use rayon::prelude::*;
 use springrep::geom::Curve;
 use springrep::math::Vec3;
 use springrep::measure;
 use springrep::topo::{Brep, FaceId};
-use transport_mesher::curves::sample_curve;
-use transport_mesher::flip::flip_to_delaunay;
-use transport_mesher::mesher::{EdgeInput, FaceInput, MeshMode, mesh_faces_parallel};
-use transport_mesher::weld::weld_vertices;
 
 use super::check::cross_sq;
 use super::even::{curved_both_ways, low_quality, remesh_evenly};

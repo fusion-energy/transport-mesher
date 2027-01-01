@@ -9,6 +9,13 @@ readme = "../../README.md"
 keywords = ["mesh", "tetrahedral", "triangulation", "delaunay", "neutronics"]
 categories = ["science", "mathematics", "simulation"]
 
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+# Reads STEP files and meshes their solids, with springrep.
+cad = ["dep:springrep"]
+
 [dependencies]
 geometry-predicates = "0.3.0"
 log = "0.4"
@@ -16,10 +23,24 @@ rayon = "1.10"
 rustc-hash = "2.1"
 smallvec = "1.13"
 spade = "2.15"
+# Reads CAD: STEP files, their imprint, and their curves, surfaces, areas and volumes. Its mesher
+# is not used.
+springrep = { version = "2.7.0", optional = true }
 
-[dev-dependencies]
+# Does not build for WebAssembly, which the wasm example is for.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }
 
 [[bench]]
 name = "volume_mesh"
 harness = false
+
+[[test]]
+name = "cad_modes"
+required-features = ["cad"]
+
+# A module for tests/wasm/plain.mjs to run.
+[[example]]
+name = "wasm"
+crate-type = ["cdylib"]
+required-features = ["cad"]

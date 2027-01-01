@@ -22,8 +22,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets --all-features -- -D warnings
+      # Without the STEP reader, which the Python package turns on for the whole workspace.
+      - run: cargo clippy -p transport-mesher --all-targets -- -D warnings
       - run: cargo test --all
-      - run: cargo publish --dry-run -p transport-mesher
+      - run: cargo publish --dry-run -p transport-mesher --all-features
 
   python:
     name: Python wheel build (CadQuery ${{ matrix.cadquery }})
@@ -169,13 +171,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # Leaves the model it meshed in model.step.
       - uses: ./.github/actions/pyodide-wheel
-      - name: Mesh the same model with the Rust crates on wasm32-unknown-unknown
+      - name: Mesh the same model with the Rust crate on wasm32-unknown-unknown
         run: |
-          cargo build --release --target wasm32-unknown-unknown -p transport-mesher-cad --example wasm
+          cargo build --release --target wasm32-unknown-unknown -p transport-mesher --features cad --example wasm
           node tests/wasm/plain.mjs target/wasm32-unknown-unknown/release/examples/wasm.wasm model.step
 
   yamc:
-    name: YAMC built with these crates
+    name: YAMC built with this crate
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -187,17 +189,18 @@ jobs:
           repository: fusion-neutronics/yamc-and-yani
           path: yamc
       - uses: dtolnay/rust-toolchain@stable
-      # The versions YAMC asks for are replaced by the checkout above, whatever its version.
+      # The version YAMC asks for is replaced by the checkout above, whatever its version.
       - name: Point YAMC at this checkout
         working-directory: yamc
         run: |
-          for crate in transport-mesher transport-mesher-cad; do
-            cargo add -p yamc-python --optional --path "../mesher/crates/$crate" "$crate"
-          done
-          for crate in transport-mesher transport-mesher-cad; do
-            cargo tree -p yamc-python --features cad -i "$crate" --depth 0 | tee tree.txt
-            grep -q "/mesher/crates/$crate)" tree.txt
-          done
+          # Until YAMC takes the STEP reader from the cad feature. It was a crate of its own.
+          if grep -q transport-mesher-cad crates/yamc-python/Cargo.toml; then
+            cargo remove -p yamc-python transport-mesher-cad
+            sed -i 's/transport_mesher_cad/transport_mesher::cad/' crates/yamc-python/src/geometry/springrep_cad.rs
+          fi
+          cargo add -p yamc-python --optional --features cad --path ../mesher/crates/transport-mesher transport-mesher
+          cargo tree -p yamc-python --features cad -i transport-mesher --depth 0 | tee tree.txt
+          grep -q "/mesher/crates/transport-mesher)" tree.txt
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: yamc
